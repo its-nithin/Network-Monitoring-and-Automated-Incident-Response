@@ -1,0 +1,5 @@
+[
+  { "targets": ["edge-router"], "labels": { "role": "router" } },
+  { "targets": ["core-switch"], "labels": { "role": "switch" } },
+  { "targets": ["web-server"], "labels": { "role": "server" } }
+]

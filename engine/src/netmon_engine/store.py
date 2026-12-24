@@ -1,11 +1,18 @@
-"""SQLite storage for incidents and their timelines."""
+"""SQLite storage for incidents, their timelines and device logs."""
 
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from .models import Alert
+
+# An incident shows its device's logs from this long before the alert fired. The alert
+# comes well after the failure itself, because its condition has to hold for a while.
+LOG_LEAD = timedelta(minutes=2)
+MAX_LOGS_PER_INCIDENT = 100
+MAX_LOGS_PER_DEVICE = 10_000
+SEVERITIES = ("emergency", "alert", "critical", "error", "warning", "notice", "info", "debug")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS incidents (
@@ -27,6 +34,15 @@ CREATE TABLE IF NOT EXISTS events (
     kind        TEXT NOT NULL,
     message     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS logs (
+    id          INTEGER PRIMARY KEY,
+    received_at TEXT NOT NULL,
+    device      TEXT NOT NULL,
+    severity    INTEGER NOT NULL,
+    app         TEXT NOT NULL,
+    message     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS logs_by_device ON logs (device, received_at);
 """
 
 
@@ -92,7 +108,7 @@ class IncidentStore:
                 if resolved:
                     self._add_event(db, resolved["id"], "resolved", "Alert cleared")
 
-    def list(self, status: str | None = None, limit: int = 100) -> list[dict]:
+    def incidents(self, status: str | None = None, limit: int = 100) -> list[dict]:
         with self._connect() as db:
             rows = db.execute(
                 """SELECT * FROM incidents WHERE ?1 IS NULL OR status = ?1
@@ -101,16 +117,66 @@ class IncidentStore:
             )
             return [dict(row) for row in rows]
 
+    def add_log(
+        self, device: str, severity: int, app: str, message: str, received_at: datetime
+    ) -> None:
+        with self._connect() as db:
+            row_id = db.execute(
+                """INSERT INTO logs (received_at, device, severity, app, message)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (_utc(received_at), device, severity, app, message),
+            ).lastrowid
+            if row_id % 100 == 0:
+                db.execute(
+                    """DELETE FROM logs WHERE id IN (
+                           SELECT id FROM (
+                               SELECT id, row_number() OVER (
+                                   PARTITION BY device ORDER BY id DESC
+                               ) AS age FROM logs
+                           ) WHERE age > ?
+                       )""",
+                    (MAX_LOGS_PER_DEVICE,),
+                )
+
+    def logs(self, device: str) -> list[dict]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM logs WHERE device = ? ORDER BY id", (device,))
+            return [dict(row) for row in rows]
+
     def get(self, incident_id: int) -> dict | None:
+        """Return an incident with its timeline: its own events plus its device's logs."""
         with self._connect() as db:
             row = db.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
             if row is None:
                 return None
-            events = db.execute(
-                "SELECT at, kind, message FROM events WHERE incident_id = ? ORDER BY id",
-                (incident_id,),
+            events = [
+                {**event, "severity": None}
+                for event in db.execute(
+                    "SELECT at, kind, message FROM events WHERE incident_id = ? ORDER BY id",
+                    (incident_id,),
+                )
+            ]
+            # If there are too many logs, keep the most severe ones.
+            logs = db.execute(
+                """SELECT * FROM logs WHERE device = ? AND received_at BETWEEN ? AND ?
+                   ORDER BY severity, id LIMIT ?""",
+                (
+                    row["device"],
+                    _utc(datetime.fromisoformat(row["started_at"]) - LOG_LEAD),
+                    row["resolved_at"] or _utc(datetime.now(UTC)),
+                    MAX_LOGS_PER_INCIDENT,
+                ),
             )
-            return {**dict(row), "events": [dict(event) for event in events]}
+            events += [
+                {
+                    "at": entry["received_at"],
+                    "kind": "syslog",
+                    "message": f"{entry['app']}: {entry['message']}",
+                    "severity": SEVERITIES[entry["severity"]],
+                }
+                for entry in logs
+            ]
+            return {**dict(row), "events": sorted(events, key=lambda event: event["at"])}
 
     @staticmethod
     def _add_event(db: sqlite3.Connection, incident_id: int, kind: str, message: str) -> None:

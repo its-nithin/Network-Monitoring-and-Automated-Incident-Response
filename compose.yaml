@@ -1,7 +1,7 @@
 # Three networks keep the traffic apart:
-#   mgmt - SNMP between the exporter and the devices (no internet access)
+#   mgmt - SNMP and syslog between the devices and the monitoring (no internet access)
 #   data - the "production" network that faults are injected into (no internet access)
-#   ops  - the monitoring stack itself; the devices cannot reach it
+#   ops  - the monitoring stack itself; the devices are not attached to it
 name: netmon
 
 x-device: &device
@@ -106,10 +106,14 @@ services:
     environment:
       NETMON_TOKEN_FILE: /run/secrets/engine_token
       NETMON_DB_PATH: /data/incidents.db
-    volumes: ["engine-data:/data"]
+      NETMON_INVENTORY: /etc/netmon/devices.json
+      NETMON_SYSLOG_PORT: 5514 # UDP, reachable from the devices but not from the host
+    volumes:
+      - engine-data:/data
+      - ./monitoring/prometheus/targets/devices.json:/etc/netmon/devices.json:ro
     secrets: [engine_token]
     ports: ["127.0.0.1:${ENGINE_PORT:-8000}:8000"]
-    networks: [ops]
+    networks: [ops, mgmt]
 
   grafana:
     <<: *service

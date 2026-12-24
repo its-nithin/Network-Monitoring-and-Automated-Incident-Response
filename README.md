@@ -4,7 +4,7 @@ A network monitoring lab that detects failures, works out what kind of failure i
 
 It runs entirely in Docker: three simulated devices, Prometheus, Alertmanager, Grafana, and a Python incident engine.
 
-**Status:** phases 1 and 2 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
+**Status:** phases 1 to 3 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
 
 ## Requirements
 
@@ -32,14 +32,16 @@ If a port is taken, change it in `.env` and run `up` again.
 ## Break something
 
 ```powershell
-python scripts/lab.py break web-server --fault latency
+python scripts/lab.py break web-server --fault link
 ```
 
-Watch Grafana. After about 45 seconds, see the incident:
+Watch Grafana. After about 30 seconds, see the incident:
 
 ```powershell
-python scripts/lab.py status
+python scripts/lab.py show
 ```
+
+Its timeline includes the message that the device itself sent when it lost the link.
 
 Then repair it:
 
@@ -63,13 +65,14 @@ A device has one fault at a time. A new fault replaces the old one, except that 
 |---|---|
 | `up` | Build and start the lab, then wait until it is healthy |
 | `status` | Show each device's health, round trip, loss and link load, plus open incidents |
+| `show [id]` | Show an incident's timeline, including the device's own logs. The default is the latest incident |
 | `break <device> --fault <fault>` | Inject one of the faults above |
 | `restore <device>` | Undo any fault |
-| `smoke` | Inject every fault, and check that each raises only its own alert and recovers |
+| `smoke` | Inject every fault, and check the alerts, the recovery and the device's logs |
 | `check` | Validate all config, test the alert rules, run the engine tests, and lint the Python code |
 | `down` | Stop the lab. Add `--wipe` to delete stored data too |
 
-Edited alert rules and dashboards are picked up within 30 seconds. For any other config change, run `docker compose restart <service>`.
+Edited alert rules and dashboards are picked up within 30 seconds. For any other config change, run `docker compose restart <service>`. The device inventory is `monitoring/prometheus/targets/devices.json`; after editing it, restart `engine`.
 
 Run `down` when you finish. After a Docker restart the monitoring services come back on their own but the devices do not, so they show as down until you run `up`.
 

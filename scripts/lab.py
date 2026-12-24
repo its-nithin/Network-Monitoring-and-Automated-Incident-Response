@@ -2,6 +2,7 @@
 
 python scripts/lab.py up                     start everything
 python scripts/lab.py status                 show devices and open incidents
+python scripts/lab.py show                   show the latest incident's timeline (or: show 12)
 python scripts/lab.py break edge-router      stop a device
 python scripts/lab.py break edge-router --fault latency   or link, loss, congestion
 python scripts/lab.py restore edge-router    undo any fault
@@ -20,11 +21,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
-DEVICES = ("edge-router", "core-switch", "web-server")
+INVENTORY = json.loads(
+    (ROOT / "monitoring/prometheus/targets/devices.json").read_text(encoding="utf-8")
+)
+DEVICES = [device for group in INVENTORY for device in group["targets"]]
 # Each fault, and the one alert it must raise.
 FAULTS = {
     "device": "DeviceDown",
@@ -99,6 +104,10 @@ def incidents(status: str = "") -> list[dict]:
     return get_json("ENGINE_PORT", path, env()["ENGINE_TOKEN"])
 
 
+def incident(incident_id: int) -> dict:
+    return get_json("ENGINE_PORT", f"/api/v1/incidents/{incident_id}", env()["ENGINE_TOKEN"])
+
+
 def device_health() -> dict[str, tuple[bool, bool]]:
     """Return {device: (ping ok, SNMP ok)}."""
     ping, snmp = query("device:ping_up:max10s"), query('up{job="snmp"}')
@@ -163,6 +172,22 @@ def cmd_status(_args) -> None:
         )
 
 
+def cmd_show(args) -> None:
+    latest = next(iter(incidents()), None)
+    if args.id is None and latest is None:
+        sys.exit("No incidents yet")
+    try:
+        item = incident(args.id or latest["id"])
+    except urllib.error.HTTPError as error:
+        sys.exit(f"No incident {args.id}" if error.code == 404 else str(error))
+    print(f"#{item['id']} {item['alertname']} on {item['device']}: {item['status']}")
+    print(f"{item['summary']}\n")
+    for event in item["events"]:
+        at = datetime.fromisoformat(event["at"]).astimezone()
+        kind = event["kind"] + (f" ({event['severity']})" if event["severity"] else "")
+        print(f"  {at:%H:%M:%S}  {kind:<17} {event['message']}")
+
+
 def cmd_break(args) -> None:
     inject(args.device, args.fault)
     print(f"Injected the {args.fault} fault on {args.device}. Expect {FAULTS[args.fault]}.")
@@ -220,6 +245,18 @@ def cmd_smoke(_args) -> None:
         if actual != expected:
             failed = True
             print(f"FAIL  {device}: expected {expected}, got {actual}")
+
+    # The cut link must be confirmed by the device's own log messages.
+    logs = [
+        event["message"]
+        for item in new_incidents("web-server")
+        for event in incident(item["id"])["events"]
+        if event["kind"] == "syslog"
+    ]
+    expected = [f"link-monitor: Interface data0, changed state to {s}" for s in ("down", "up")]
+    if logs[-2:] != expected:
+        failed = True
+        print(f"FAIL  web-server: expected its logs to end with {expected}, got {logs}")
     if failed:
         sys.exit("Smoke test failed")
     print("Smoke test passed")
@@ -268,6 +305,7 @@ def main() -> None:
         ("up", cmd_up, "build and start the lab, then wait until it is healthy"),
         ("down", cmd_down, "stop the lab"),
         ("status", cmd_status, "show device health and open incidents"),
+        ("show", cmd_show, "show an incident's timeline"),
         ("break", cmd_break, "inject a fault"),
         ("restore", cmd_restore, "undo a fault"),
         ("smoke", cmd_smoke, "end-to-end test on the running lab"),
@@ -277,6 +315,8 @@ def main() -> None:
         command.set_defaults(func=func)
         if name in ("break", "restore"):
             command.add_argument("device", choices=DEVICES)
+        if name == "show":
+            command.add_argument("id", type=int, nargs="?", help="default: the latest incident")
         if name == "break":
             command.add_argument("--fault", choices=FAULTS, default="device")
         if name == "down":

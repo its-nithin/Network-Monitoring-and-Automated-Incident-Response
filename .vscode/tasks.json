@@ -22,6 +22,16 @@
       "problemMatcher": []
     },
     {
+      "label": "Lab: latest incident",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "show"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "Lab: down",
       "type": "process",
       "command": "python",

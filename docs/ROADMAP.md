@@ -13,7 +13,7 @@ Each phase ends in something you can demo. Do them in order, because later phase
 | Track bandwidth utilization | 2 | done |
 | Track packet loss | 2 | done |
 | Automated alerts for performance anomalies | 2 | done, with fixed thresholds |
-| Syslog integration | 3 | not started |
+| Syslog integration | 3 | done |
 | Diagnostic workflows and root cause | 4 | not started |
 | Wireshark traffic analysis | 5 | not started |
 | Validate recovery through simulated failures | 6 | basic version in `lab.py smoke` |
@@ -32,14 +32,14 @@ One path working end to end: a device fails, an alert fires, an incident opens, 
 
 **Done when:** each fault raises its own alert and no other. `lab.py smoke` checks this.
 
-## Phase 3: Syslog
+## Phase 3: Syslog (done)
 
-- Send device logs to a syslog listener in the engine, over `mgmt`.
-- Add a small link watcher to the device image, because containers do not log link changes on their own.
-- Parse and store messages. Treat them as untrusted: limit size and rate, and never run anything from them.
-- Attach messages from around the failure to the incident's timeline.
+- A syslog listener in the engine, for both standard formats (RFC 3164 and RFC 5424).
+- A link monitor in each device that reports link changes and restarts.
+- Protection against forged, malformed and excessive messages.
+- Device messages in the incident's timeline. See them with `lab.py show`.
 
-**Done when:** cutting a link shows the device's own "link down" message in the incident.
+**Done when:** cutting a link shows the device's own "link down" message in the incident. `lab.py smoke` checks this.
 
 ## Phase 4: Automated diagnosis
 

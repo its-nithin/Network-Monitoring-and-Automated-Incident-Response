@@ -1,5 +1,6 @@
 #!/bin/sh
-# Starts a simulated network device: an SNMPv3 agent on the management interface.
+# Starts a simulated network device: an SNMPv3 agent on the management interface, and
+# a link monitor that reports over syslog.
 set -eu
 : "${DEVICE_ROLE:?}" "${LINK_CAPACITY_MBIT:?}" "${SNMP_AUTH_PASSWORD:?}" "${SNMP_PRIV_PASSWORD:?}"
 
@@ -28,4 +29,5 @@ rouser netmon priv -V netmon_ro
 override .1.3.6.1.2.1.31.1.1.1.15.${data_index} uinteger ${LINK_CAPACITY_MBIT}
 CONF
 
+link-monitor &
 exec snmpd -f -Lo -C -c /run/snmpd.conf

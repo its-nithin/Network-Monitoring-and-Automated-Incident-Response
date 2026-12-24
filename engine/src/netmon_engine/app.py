@@ -1,7 +1,13 @@
-"""HTTP API: receives alerts from Alertmanager and serves incidents."""
+"""HTTP API: receives alerts from Alertmanager and serves incidents.
 
+The syslog server starts and stops with it.
+"""
+
+import json
 import os
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -10,9 +16,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .models import AlertBatch
 from .store import IncidentStore
+from .syslog import SyslogReceiver, SyslogServer
 
 
-def create_app(store: IncidentStore, token: str) -> FastAPI:
+def create_app(store: IncidentStore, token: str, syslog: SyslogServer | None = None) -> FastAPI:
     if not token:
         raise ValueError("The API token must not be empty")
 
@@ -29,7 +36,15 @@ def create_app(store: IncidentStore, token: str) -> FastAPI:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-    app = FastAPI(title="Netmon incident engine")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if syslog:
+            syslog.start()
+        yield
+        if syslog:
+            syslog.stop()
+
+    app = FastAPI(title="Netmon incident engine", lifespan=lifespan)
     api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_token)])
 
     @app.get("/healthz")
@@ -46,7 +61,7 @@ def create_app(store: IncidentStore, token: str) -> FastAPI:
         status: Literal["open", "resolved"] | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
     ) -> list[dict]:
-        return store.list(status, limit)
+        return store.incidents(status, limit)
 
     @api.get("/incidents/{incident_id}")
     def get_incident(incident_id: int) -> dict:
@@ -62,4 +77,9 @@ def create_app(store: IncidentStore, token: str) -> FastAPI:
 def create_app_from_env() -> FastAPI:
     """Entry point for uvicorn --factory."""
     token = Path(os.environ["NETMON_TOKEN_FILE"]).read_text(encoding="utf-8").strip()
-    return create_app(IncidentStore(os.environ["NETMON_DB_PATH"]), token)
+    store = IncidentStore(os.environ["NETMON_DB_PATH"])
+    inventory = json.loads(Path(os.environ["NETMON_INVENTORY"]).read_text(encoding="utf-8"))
+    devices = [device for group in inventory for device in group["targets"]]
+    # All interfaces of the container. compose.yaml does not publish this port.
+    address = ("0.0.0.0", int(os.environ["NETMON_SYSLOG_PORT"]))  # noqa: S104
+    return create_app(store, token, SyslogServer(address, SyslogReceiver(store, devices)))

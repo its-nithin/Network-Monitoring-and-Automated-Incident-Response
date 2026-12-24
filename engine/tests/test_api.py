@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -10,8 +12,13 @@ END = "2026-01-01T10:05:00Z"
 
 
 @pytest.fixture
-def client(tmp_path):
-    app = create_app(IncidentStore(str(tmp_path / "test.db")), TOKEN)
+def store(tmp_path):
+    return IncidentStore(str(tmp_path / "test.db"))
+
+
+@pytest.fixture
+def client(store):
+    app = create_app(store, TOKEN)
     return TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"})
 
 
@@ -141,3 +148,46 @@ def test_resent_resolve_after_a_monitoring_restart_adds_no_incident(client):
     send(client, alert("resolved", starts_at=refired))
     send(client, alert("resolved", starts_at=refired))
     assert len(incidents(client)) == 1
+
+
+FIRED = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+
+
+def timeline(client):
+    [incident] = incidents(client)
+    events = client.get(f"/api/v1/incidents/{incident['id']}").json()["events"]
+    return [event["message"] for event in events if event["kind"] == "syslog"]
+
+
+def test_timeline_includes_the_devices_own_logs_from_around_the_failure(client, store):
+    def add(message, at, device="edge-router"):
+        store.add_log(device, 3, "link", message, at)
+
+    add("too early", FIRED - timedelta(minutes=3))
+    add("link down", FIRED - timedelta(seconds=30))
+    add("other device", FIRED, device="web-server")
+    add("link up", FIRED + timedelta(minutes=4))
+    add("after the end", FIRED + timedelta(minutes=6))
+    send(client, alert())
+    assert timeline(client) == ["link: link down", "link: link up", "link: after the end"]
+    send(client, alert("resolved"))
+    assert timeline(client) == ["link: link down", "link: link up"]
+
+
+def test_timeline_is_in_time_order_and_names_the_severity(client, store):
+    send(client, alert())
+    store.add_log("edge-router", 3, "link", "down", FIRED)
+    [incident] = incidents(client)
+    first, second = client.get(f"/api/v1/incidents/{incident['id']}").json()["events"]
+    assert (first["kind"], first["severity"]) == ("syslog", "error")
+    assert (second["kind"], second["severity"]) == ("opened", None)
+
+
+def test_noisy_device_does_not_push_out_severe_logs(client, store):
+    for number in range(150):
+        store.add_log("edge-router", 6, "chat", str(number), FIRED + timedelta(seconds=number))
+    store.add_log("edge-router", 3, "link", "down", FIRED + timedelta(seconds=200))
+    send(client, alert("resolved"))
+    logs = timeline(client)
+    assert len(logs) == 100
+    assert logs[-1] == "link: down"

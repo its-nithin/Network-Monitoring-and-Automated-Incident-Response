@@ -20,7 +20,7 @@ scrape_configs:
     params:
       module: [icmp]
     file_sd_configs: &devices
-      - files: ["targets/devices.yml"]
+      - files: ["targets/devices.json"] # the inventory; the engine and lab.py read it too
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target

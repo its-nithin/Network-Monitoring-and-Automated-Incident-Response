@@ -1,7 +1,0 @@
-# The device inventory. Prometheus reloads this file on its own.
-- targets: [edge-router]
-  labels: { role: router }
-- targets: [core-switch]
-  labels: { role: switch }
-- targets: [web-server]
-  labels: { role: server }
