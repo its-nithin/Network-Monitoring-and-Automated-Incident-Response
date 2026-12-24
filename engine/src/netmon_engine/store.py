@@ -1,5 +1,6 @@
-"""SQLite storage for incidents, their timelines and device logs."""
+"""SQLite storage for incidents, their timelines, diagnoses and device logs."""
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -34,6 +35,14 @@ CREATE TABLE IF NOT EXISTS events (
     kind        TEXT NOT NULL,
     message     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS diagnoses (
+    incident_id INTEGER PRIMARY KEY REFERENCES incidents (id),
+    at          TEXT NOT NULL,
+    cause       TEXT NOT NULL,
+    summary     TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    evidence    TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS logs (
     id          INTEGER PRIMARY KEY,
     received_at TEXT NOT NULL,
@@ -64,8 +73,8 @@ class IncidentStore:
             db.execute("PRAGMA foreign_keys = ON")
             yield db
 
-    def record(self, alert: Alert) -> None:
-        """Apply one alert.
+    def record(self, alert: Alert) -> int | None:
+        """Apply one alert. Return the incident's id if this opened one.
 
         Alertmanager repeats itself, so this must be idempotent. After a monitoring
         restart the same failure can also come back with a later start time, so an alert
@@ -107,6 +116,8 @@ class IncidentStore:
                 ).fetchone()
                 if resolved:
                     self._add_event(db, resolved["id"], "resolved", "Alert cleared")
+                return None
+            return created["id"] if created else None
 
     def incidents(self, status: str | None = None, limit: int = 100) -> list[dict]:
         with self._connect() as db:
@@ -116,6 +127,32 @@ class IncidentStore:
                 (status, limit),
             )
             return [dict(row) for row in rows]
+
+    def undiagnosed(self) -> list[int]:
+        """Return the open incidents that have no diagnosis."""
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT id FROM incidents WHERE status = 'open'
+                   AND id NOT IN (SELECT incident_id FROM diagnoses)"""
+            )
+            return [row["id"] for row in rows]
+
+    def add_diagnosis(
+        self, incident_id: int, cause: str, summary: str, action: str, evidence: list[str]
+    ) -> None:
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO diagnoses (incident_id, at, cause, summary, action, evidence)
+                   VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                (
+                    incident_id,
+                    _utc(datetime.now(UTC)),
+                    cause,
+                    summary,
+                    action,
+                    json.dumps(evidence),
+                ),
+            )
 
     def add_log(
         self, device: str, severity: int, app: str, message: str, received_at: datetime
@@ -144,7 +181,7 @@ class IncidentStore:
             return [dict(row) for row in rows]
 
     def get(self, incident_id: int) -> dict | None:
-        """Return an incident with its timeline: its own events plus its device's logs."""
+        """Return an incident with its diagnosis and timeline, including device logs."""
         with self._connect() as db:
             row = db.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
             if row is None:
@@ -176,7 +213,23 @@ class IncidentStore:
                 }
                 for entry in logs
             ]
-            return {**dict(row), "events": sorted(events, key=lambda event: event["at"])}
+            found = db.execute(
+                """SELECT at, cause, summary, action, evidence FROM diagnoses
+                   WHERE incident_id = ?""",
+                (incident_id,),
+            ).fetchone()
+            diagnosis = {**found, "evidence": json.loads(found["evidence"])} if found else None
+            if diagnosis:
+                events.append(
+                    {
+                        "at": diagnosis["at"],
+                        "kind": "diagnosed",
+                        "message": diagnosis["summary"],
+                        "severity": None,
+                    }
+                )
+            events.sort(key=lambda event: event["at"])
+            return {**dict(row), "diagnosis": diagnosis, "events": events}
 
     @staticmethod
     def _add_event(db: sqlite3.Connection, incident_id: int, kind: str, message: str) -> None:

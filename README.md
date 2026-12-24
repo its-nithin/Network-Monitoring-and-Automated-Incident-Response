@@ -4,7 +4,7 @@ A network monitoring lab that detects failures, works out what kind of failure i
 
 It runs entirely in Docker: three simulated devices, Prometheus, Alertmanager, Grafana, and a Python incident engine.
 
-**Status:** phases 1 to 3 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
+**Status:** phases 1 to 4 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
 
 ## Requirements
 
@@ -41,7 +41,7 @@ Watch Grafana. After about 30 seconds, see the incident:
 python scripts/lab.py show
 ```
 
-Its timeline includes the message that the device itself sent when it lost the link.
+You get the probable cause, the evidence for it, a suggested next step, and a timeline that includes the device's own log messages.
 
 Then repair it:
 
@@ -49,13 +49,14 @@ Then repair it:
 python scripts/lab.py restore web-server
 ```
 
-| Fault | What it does | Alert |
-|---|---|---|
-| `device` (default) | Stops the device | `DeviceDown` |
-| `link` | Cuts its data link | `DataLinkDown` |
-| `latency` | Delays every reply by 200 ms | `HighLatency` |
-| `loss` | Drops 30% of its packets | `PacketLoss` |
-| `congestion` | Fills its 10 Mbit/s link with traffic | `LinkSaturated` |
+| Fault | What it does | Alert | Diagnosed cause |
+|---|---|---|---|
+| `device` (default) | Stops the device | `DeviceDown` | The device is off, has crashed, or has lost both networks |
+| `link` | Switches off its data interface | `DataLinkDown` | The interface has been switched off |
+| `latency` | Delays every reply by 200 ms | `HighLatency` | Something on the path delays packets |
+| `loss` | Drops 30% of its packets | `PacketLoss` | Packets are dropped on the path |
+| `congestion` | Fills its 10 Mbit/s link with traffic | `LinkSaturated` | The link is full of outbound traffic |
+| `snmp` | Freezes its SNMP agent | `SnmpUnavailable` | The SNMP agent is stopped or hung |
 
 A device has one fault at a time. A new fault replaces the old one, except that a stopped device must be restored first.
 
@@ -65,10 +66,10 @@ A device has one fault at a time. A new fault replaces the old one, except that 
 |---|---|
 | `up` | Build and start the lab, then wait until it is healthy |
 | `status` | Show each device's health, round trip, loss and link load, plus open incidents |
-| `show [id]` | Show an incident's timeline, including the device's own logs. The default is the latest incident |
+| `show [id]` | Show an incident's cause, evidence and timeline. The default is the latest incident |
 | `break <device> --fault <fault>` | Inject one of the faults above |
 | `restore <device>` | Undo any fault |
-| `smoke` | Inject every fault, and check the alerts, the recovery and the device's logs |
+| `smoke` | Inject every fault, and check the alert, the diagnosed cause and the recovery |
 | `check` | Validate all config, test the alert rules, run the engine tests, and lint the Python code |
 | `down` | Stop the lab. Add `--wipe` to delete stored data too |
 

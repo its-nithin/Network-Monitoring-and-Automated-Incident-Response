@@ -1,9 +1,10 @@
 #!/bin/sh
-# Sets the state of this device's data link: fault clear|link|latency|loss|congestion
-# Every call starts from a healthy link, so a device has at most one fault at a time.
+# Breaks or repairs this device: fault clear|link|latency|loss|congestion|snmp
+# Every call first repairs everything, so a device has at most one fault at a time.
 set -eu
 
 pkill -x iperf || true
+pkill -CONT -x snmpd || true
 ip link set data0 up
 
 # Cap the link at its nominal capacity. Always rebuild the cap from the root: deleting
@@ -18,5 +19,6 @@ case "${1:-}" in
   latency) tc qdisc add dev data0 parent 1:1 handle 10: netem delay 200ms ;;
   loss) tc qdisc add dev data0 parent 1:1 handle 10: netem loss 30% ;;
   congestion) iperf -c traffic-sink -t 86400 >/dev/null 2>&1 & ;;
-  *) echo "usage: fault clear|link|latency|loss|congestion" >&2; exit 2 ;;
+  snmp) pkill -STOP -x snmpd ;; # freeze the agent, so that it accepts requests but never answers
+  *) echo "usage: fault clear|link|latency|loss|congestion|snmp" >&2; exit 2 ;;
 esac

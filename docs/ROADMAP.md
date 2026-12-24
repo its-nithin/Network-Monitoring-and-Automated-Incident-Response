@@ -14,7 +14,7 @@ Each phase ends in something you can demo. Do them in order, because later phase
 | Track packet loss | 2 | done |
 | Automated alerts for performance anomalies | 2 | done, with fixed thresholds |
 | Syslog integration | 3 | done |
-| Diagnostic workflows and root cause | 4 | not started |
+| Diagnostic workflows and root cause | 4 | done, with written rules |
 | Wireshark traffic analysis | 5 | not started |
 | Validate recovery through simulated failures | 6 | basic version in `lab.py smoke` |
 
@@ -41,13 +41,14 @@ One path working end to end: a device fails, an alert fires, an incident opens, 
 
 **Done when:** cutting a link shows the device's own "link down" message in the incident. `lab.py smoke` checks this.
 
-## Phase 4: Automated diagnosis
+## Phase 4: Automated diagnosis (done)
 
-- When an incident opens, run checks from the engine: ping, SNMP interface state, recent syslog and recent metrics.
-- Turn the results into a probable cause with written rules, and list the evidence for it.
-- Pass arguments to diagnostic commands as lists, never through a shell, and only for devices in the inventory.
+- When an incident opens, the engine runs fresh checks: ping, SNMP interface state and recent metrics.
+- Written rules turn the results into a probable cause, with the evidence and a next step.
+- The checks go through the existing exporters, so the engine runs no shell commands.
+- A frozen SNMP agent as a sixth fault, so that every device alert can be tested.
 
-**Done when:** every fault type gets the right cause, proven by tests.
+**Done when:** every fault gets the right cause. Unit tests cover each rule, and `lab.py smoke` checks all six faults.
 
 ## Phase 5: Packet capture and Wireshark
 
@@ -62,7 +63,7 @@ One path working end to end: a device fails, an alert fires, an incident opens, 
 - After an alert clears, probe the device again before closing the incident. Reopen it if the check fails.
 - When the engine starts, compare open incidents with the alerts that are actually firing, and close the stale ones.
 - Script the failure scenarios, and record time to detect and time to recover for each.
-- Add safe automated responses, such as restarting an SNMP agent. Start in dry-run mode, allow only listed actions, and log every one.
+- Add safe automated responses, chosen by the diagnosed cause, such as restarting an SNMP agent. Start in dry-run mode, allow only listed actions, and log every one.
 
 **Done when:** one command runs every scenario and prints a results table.
 

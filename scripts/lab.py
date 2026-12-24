@@ -4,7 +4,7 @@ python scripts/lab.py up                     start everything
 python scripts/lab.py status                 show devices and open incidents
 python scripts/lab.py show                   show the latest incident's timeline (or: show 12)
 python scripts/lab.py break edge-router      stop a device
-python scripts/lab.py break edge-router --fault latency   or link, loss, congestion
+python scripts/lab.py break edge-router --fault latency   or link, loss, congestion, snmp
 python scripts/lab.py restore edge-router    undo any fault
 python scripts/lab.py smoke                  inject every fault and check the alerts
 python scripts/lab.py check                  run every static check and unit test
@@ -30,13 +30,14 @@ INVENTORY = json.loads(
     (ROOT / "monitoring/prometheus/targets/devices.json").read_text(encoding="utf-8")
 )
 DEVICES = [device for group in INVENTORY for device in group["targets"]]
-# Each fault, and the one alert it must raise.
+# Each fault, the one alert it must raise, and the cause the engine must find.
 FAULTS = {
-    "device": "DeviceDown",
-    "link": "DataLinkDown",
-    "latency": "HighLatency",
-    "loss": "PacketLoss",
-    "congestion": "LinkSaturated",
+    "device": ("DeviceDown", "device_unreachable"),
+    "link": ("DataLinkDown", "interface_disabled"),
+    "latency": ("HighLatency", "slow_path"),
+    "loss": ("PacketLoss", "packet_loss"),
+    "congestion": ("LinkSaturated", "link_saturated"),
+    "snmp": ("SnmpUnavailable", "snmp_unavailable"),
 }
 SECRETS = ("SNMP_AUTH_PASSWORD", "SNMP_PRIV_PASSWORD", "ENGINE_TOKEN", "GRAFANA_ADMIN_PASSWORD")
 
@@ -181,7 +182,20 @@ def cmd_show(args) -> None:
     except urllib.error.HTTPError as error:
         sys.exit(f"No incident {args.id}" if error.code == 404 else str(error))
     print(f"#{item['id']} {item['alertname']} on {item['device']}: {item['status']}")
-    print(f"{item['summary']}\n")
+    print(item["summary"])
+    if diagnosis := item["diagnosis"]:
+        print(f"\nProbable cause: {diagnosis['summary']}")
+        print(f"Next step:      {diagnosis['action']}")
+        print("Evidence:")
+        for line in diagnosis["evidence"]:
+            print(f"  - {line}")
+    elif item["device"] not in DEVICES:
+        print("\nNo diagnosis: this alert is about the monitoring itself, not a network device")
+    elif item["status"] == "open":
+        print("\nThe diagnosis is still running. Try again in a few seconds.")
+    else:
+        print("\nThis incident was not diagnosed")
+    print("\nTimeline:")
     for event in item["events"]:
         at = datetime.fromisoformat(event["at"]).astimezone()
         kind = event["kind"] + (f" ({event['severity']})" if event["severity"] else "")
@@ -190,7 +204,7 @@ def cmd_show(args) -> None:
 
 def cmd_break(args) -> None:
     inject(args.device, args.fault)
-    print(f"Injected the {args.fault} fault on {args.device}. Expect {FAULTS[args.fault]}.")
+    print(f"Injected the {args.fault} fault on {args.device}. Expect {FAULTS[args.fault][0]}.")
 
 
 def cmd_restore(args) -> None:
@@ -199,25 +213,30 @@ def cmd_restore(args) -> None:
 
 
 def cmd_smoke(_args) -> None:
-    """Inject every fault. Each must raise its own alert, recover, and raise nothing else."""
+    """Inject every fault. Each must raise only its own alert, get the right cause, and recover."""
     if not all_healthy() or incidents("open"):
         sys.exit("Start from a healthy lab with no open incidents (see: lab.py status)")
     # Outages come first, so that a false alarm during their recovery is still noticed.
     plan = {
         "edge-router": ["device", "congestion"],
         "core-switch": ["latency", "loss"],
-        "web-server": ["link"],
+        "web-server": ["link", "snmp"],
     }
     last_id = max((i["id"] for i in incidents()), default=0)
 
     def new_incidents(device: str) -> list[dict]:
         return [i for i in incidents() if i["id"] > last_id and i["device"] == device]
 
+    def diagnosed(device: str, count: int) -> bool:
+        found = new_incidents(device)
+        return len(found) >= count and incident(found[0]["id"])["diagnosis"] is not None
+
     def run_device(device: str) -> None:
         for count, fault in enumerate(plan[device], start=1):
             inject(device, fault, quiet=True)
+            # Repair only after the diagnosis, or it would examine a healthy device.
             _, detect = wait_for(
-                f"{FAULTS[fault]} on {device}", lambda n=count: len(new_incidents(device)) >= n, 90
+                f"{FAULTS[fault][0]} on {device}", lambda n=count: diagnosed(device, n), 90
             )
             restore(device, quiet=True)
             _, recover = wait_for(
@@ -226,7 +245,7 @@ def cmd_smoke(_args) -> None:
                 90,
             )
             print(
-                f"{device:<12} {fault:<11} detected {detect:3.0f}s   closed {recover:3.0f}s",
+                f"{device:<12} {fault:<11} diagnosed {detect:3.0f}s   closed {recover:3.0f}s",
                 flush=True,
             )
 
@@ -241,7 +260,8 @@ def cmd_smoke(_args) -> None:
     failed = False
     for device, faults in plan.items():
         expected = [FAULTS[fault] for fault in faults]
-        actual = [i["alertname"] for i in sorted(new_incidents(device), key=lambda i: i["id"])]
+        found = [incident(i["id"]) for i in reversed(new_incidents(device))]
+        actual = [(i["alertname"], (i["diagnosis"] or {}).get("cause")) for i in found]
         if actual != expected:
             failed = True
             print(f"FAIL  {device}: expected {expected}, got {actual}")

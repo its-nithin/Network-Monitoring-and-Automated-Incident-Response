@@ -108,6 +108,10 @@ services:
       NETMON_DB_PATH: /data/incidents.db
       NETMON_INVENTORY: /etc/netmon/devices.json
       NETMON_SYSLOG_PORT: 5514 # UDP, reachable from the devices but not from the host
+      # Diagnosis checks a device through these.
+      NETMON_BLACKBOX_URL: http://blackbox-exporter:9115
+      NETMON_SNMP_URL: http://snmp-exporter:9116
+      NETMON_PROMETHEUS_URL: http://prometheus:9090
     volumes:
       - engine-data:/data
       - ./monitoring/prometheus/targets/devices.json:/etc/netmon/devices.json:ro

@@ -1,6 +1,6 @@
 """HTTP API: receives alerts from Alertmanager and serves incidents.
 
-The syslog server starts and stops with it.
+The syslog server and the diagnosis workers start and stop with it.
 """
 
 import json
@@ -14,12 +14,18 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from .checks import Checks, Diagnoser
 from .models import AlertBatch
 from .store import IncidentStore
 from .syslog import SyslogReceiver, SyslogServer
 
 
-def create_app(store: IncidentStore, token: str, syslog: SyslogServer | None = None) -> FastAPI:
+def create_app(
+    store: IncidentStore,
+    token: str,
+    syslog: SyslogServer | None = None,
+    diagnoser: Diagnoser | None = None,
+) -> FastAPI:
     if not token:
         raise ValueError("The API token must not be empty")
 
@@ -38,11 +44,12 @@ def create_app(store: IncidentStore, token: str, syslog: SyslogServer | None = N
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        if syslog:
-            syslog.start()
+        services = [service for service in (syslog, diagnoser) if service]
+        for service in services:
+            service.start()
         yield
-        if syslog:
-            syslog.stop()
+        for service in services:
+            service.stop()
 
     app = FastAPI(title="Netmon incident engine", lifespan=lifespan)
     api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_token)])
@@ -54,7 +61,9 @@ def create_app(store: IncidentStore, token: str, syslog: SyslogServer | None = N
     @api.post("/alerts", status_code=status.HTTP_204_NO_CONTENT)
     def receive_alerts(batch: AlertBatch) -> None:
         for alert in batch.alerts:
-            store.record(alert)
+            opened = store.record(alert)
+            if opened and diagnoser:
+                diagnoser.submit(opened)
 
     @api.get("/incidents")
     def list_incidents(
@@ -82,4 +91,10 @@ def create_app_from_env() -> FastAPI:
     devices = [device for group in inventory for device in group["targets"]]
     # All interfaces of the container. compose.yaml does not publish this port.
     address = ("0.0.0.0", int(os.environ["NETMON_SYSLOG_PORT"]))  # noqa: S104
-    return create_app(store, token, SyslogServer(address, SyslogReceiver(store, devices)))
+    syslog = SyslogServer(address, SyslogReceiver(store, devices))
+    checks = Checks(
+        blackbox_url=os.environ["NETMON_BLACKBOX_URL"],
+        snmp_url=os.environ["NETMON_SNMP_URL"],
+        prometheus_url=os.environ["NETMON_PROMETHEUS_URL"],
+    )
+    return create_app(store, token, syslog, Diagnoser(store, checks, devices))

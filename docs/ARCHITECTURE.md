@@ -17,7 +17,8 @@
 3. Alert rules act on them. A condition must hold for a while before it fires, so one lost ping raises nothing.
 4. Alertmanager groups alerts by device and posts them to the engine.
 5. The engine opens one incident per failure and closes it when the alert clears.
-6. Devices also send their own logs to the engine, which shows them in the incident's timeline.
+6. The engine then checks the device again itself, and works out the probable cause.
+7. Devices also send their own logs to the engine, which shows them in the incident's timeline.
 
 ## Telling failures apart
 
@@ -44,6 +45,42 @@ Three rules keep one problem from raising several alerts:
 - **Saturation comes first.** A full link causes delay and loss, so `LinkSaturated` hides the other two.
 
 These conditions are written into the alert rules, not into Alertmanager's inhibition. Inhibition can also mute the "resolved" message, which would leave an incident open.
+
+## Diagnosis
+
+An alert says what is wrong. The diagnosis says why, and what to do next.
+
+When an incident opens, a background worker runs fresh checks, which take a few seconds:
+
+| Check | Through | Tells |
+|---|---|---|
+| 30 pings | `blackbox-exporter` | loss and round trip right now |
+| Interface state | `snmp-exporter` | whether the data interface is switched on, and has a link |
+| Link load, interface errors, usual round trip | Prometheus | whether the link is full or faulty, and what is normal |
+
+Rules then turn the results into a cause. The first match wins:
+
+| Evidence | Cause |
+|---|---|
+| Ping could not be checked | Inconclusive: repair the monitoring first |
+| No ping, no SNMP | The device is off, has crashed, or has lost both networks |
+| No ping, interface switched off | Someone disabled the interface |
+| No ping, interface on, no link | Cable, transceiver or far end |
+| No ping, interface and link fine | Routing or filtering on the way to the device |
+| Ping works, no SNMP | SNMP agent or management link |
+| Link load above 80% | The link is full, with the direction |
+| Loss, with interface errors | Faulty cable, transceiver or port |
+| Loss, delay, or both | A problem on the path |
+| Nothing wrong, but a check could not run | Inconclusive: repair the monitoring first |
+| Nothing wrong | Inconclusive: it cleared before the checks |
+
+Design rules:
+
+- **Evidence only.** The rules never see the alert's name, so a misleading alert cannot bias them.
+- **"Failed" is not "unknown".** If an exporter is down, the diagnosis blames the monitoring, not the device.
+- **Logs are quoted, not trusted.** Syslog can be forged, so device messages appear as evidence but never decide the cause.
+- **No shell and no credentials.** The checks are HTTP requests to the exporters. The engine runs no commands and does not know the SNMP passwords.
+- **Inventory devices only.** The name in an alert is never probed unless it is in the inventory.
 
 ## Device logs
 
@@ -102,10 +139,14 @@ The engine's own log counts the messages it dropped, once a minute.
 
 ## Known limits
 
-- If `snmp-exporter` dies, every device raises `SnmpUnavailable` as well as `MonitoringComponentDown`.
+- If `snmp-exporter` dies, every device raises `SnmpUnavailable` as well as `MonitoringComponentDown`. The diagnosis of each says that the monitoring is at fault, not the device.
 - If `blackbox-exporter` dies, dead devices are not detected. `MonitoringComponentDown` is the warning sign.
 - If a fault is repaired while the monitoring stack is stopped, its incident stays open, because the "resolved" message is never sent. Repair faults and wait for 0 open incidents before running `down`.
 - An incident closes when its alert clears. Phase 6 adds an independent recovery check.
+- A diagnosis is made once, when the incident opens. It is not updated if the situation changes.
+- The rules name one cause. If a device has two problems at once, the evidence shows both, but the first matching rule wins.
+- With 30 pings, loss close to the 5% alert level can look healthy, and the diagnosis then says "inconclusive".
+- The checks measure from one place, so they can blame the path but not name the faulty hop.
 - Syslog over UDP is not encrypted, and messages can be lost, for example while the engine restarts. The sender's address can be forged by anything that controls the management network. Real networks that need more use syslog over TLS.
 - A heavy flood can overflow the system's network buffer before the engine reads it. Those losses are not counted, and can include other devices' messages. In tests, another device's 20 messages all arrived during floods of about 2,000 and 10,000 messages a second, and 15 of 20 during about 170,000 a second.
 - The hostname that a device puts in its messages must match its name in the inventory.
