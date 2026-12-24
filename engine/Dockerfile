@@ -10,6 +10,9 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.13.13-slim-trixie
+# ssh runs the automated repairs.
+RUN apt-get update -qq && apt-get install -qq --no-install-recommends openssh-client \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 netmon && install -d -o netmon /data /captures
 COPY --from=build /app/.venv /app/.venv
 USER netmon

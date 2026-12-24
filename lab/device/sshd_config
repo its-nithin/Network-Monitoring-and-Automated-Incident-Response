@@ -1,0 +1,12 @@
+# SSH for automated repairs only. There is no shell: every login runs /usr/local/bin/repair.
+Port 2222
+HostKey /keys/host_key
+PidFile none
+AuthorizedKeysFile /keys/engine.pub
+AuthenticationMethods publickey
+AllowUsers repair
+ForceCommand /usr/local/bin/repair
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+LoginGraceTime 10

@@ -10,7 +10,10 @@ x-device: &device
   restart: "no" # a device you break must stay broken
   init: true # cleans up after the traffic generator
   cap_drop: [ALL]
-  cap_add: [NET_ADMIN, NET_BIND_SERVICE] # NET_ADMIN is for faults on the link
+  # NET_ADMIN is for faults on the link. SETUID and SETGID let the SSH server give up root.
+  cap_add: [NET_ADMIN, NET_BIND_SERVICE, SETUID, SETGID]
+  depends_on:
+    keygen: { condition: service_completed_successfully }
   security_opt: ["no-new-privileges:true"]
   networks:
     mgmt: { interface_name: mgmt0 }
@@ -30,20 +33,39 @@ x-service: &service
   security_opt: ["no-new-privileges:true"]
 
 services:
+  # Creates the SSH keys for automated repairs on the first start, then exits.
+  keygen:
+    build: ./lab/device
+    image: netmon-device:dev
+    command: [edge-router, core-switch, web-server]
+    entrypoint: [keygen]
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ssh-engine:/keys/engine
+      - ssh-edge-router:/keys/edge-router
+      - ssh-core-switch:/keys/core-switch
+      - ssh-web-server:/keys/web-server
+
   edge-router:
     <<: *device
     hostname: edge-router
     environment: { <<: *device-settings, DEVICE_ROLE: router }
+    volumes: ["ssh-edge-router:/keys:ro"]
 
   core-switch:
     <<: *device
     hostname: core-switch
     environment: { <<: *device-settings, DEVICE_ROLE: switch }
+    volumes: ["ssh-core-switch:/keys:ro"]
 
   web-server:
     <<: *device
     hostname: web-server
     environment: { <<: *device-settings, DEVICE_ROLE: server }
+    volumes: ["ssh-web-server:/keys:ro"]
 
   # Receives the traffic of the congestion fault. It is not monitored, so a congested
   # device is the only one that raises an alert.
@@ -135,6 +157,8 @@ services:
   engine:
     <<: *service
     build: ./engine
+    depends_on:
+      keygen: { condition: service_completed_successfully }
     image: netmon-engine:dev
     environment:
       NETMON_TOKEN_FILE: /run/secrets/engine_token
@@ -142,6 +166,9 @@ services:
       NETMON_INVENTORY: /etc/netmon/devices.json
       NETMON_SYSLOG_PORT: 5514 # UDP, reachable from the devices but not from the host
       NETMON_CAPTURE_DIR: /captures
+      # dry-run only records what an automated repair would do. active does it.
+      NETMON_RESPONSE_MODE: ${RESPONSE_MODE:-dry-run}
+      NETMON_SSH_DIR: /ssh
       # Diagnosis checks a device through these.
       NETMON_BLACKBOX_URL: http://blackbox-exporter:9115
       NETMON_SNMP_URL: http://snmp-exporter:9116
@@ -149,6 +176,7 @@ services:
     volumes:
       - engine-data:/data
       - captures:/captures
+      - ssh-engine:/ssh:ro
       - ./monitoring/prometheus/targets/devices.json:/etc/netmon/devices.json:ro
     secrets: [engine_token]
     ports: ["127.0.0.1:${ENGINE_PORT:-8000}:8000"]
@@ -187,6 +215,10 @@ volumes:
   engine-data:
   ring:
   captures:
+  ssh-engine:
+  ssh-edge-router:
+  ssh-core-switch:
+  ssh-web-server:
 
 secrets:
   engine_token: { environment: ENGINE_TOKEN }

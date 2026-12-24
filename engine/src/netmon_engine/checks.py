@@ -60,6 +60,25 @@ class Checks:
             found |= {"load_in": None, "load_out": None, "errors": None}
         return Facts(**found)
 
+    def answers_snmp(self, device: str) -> bool | None:
+        return self._snmp(device)["snmp"]
+
+    def firing(self) -> set[tuple[str, str]] | None:
+        """Return (alert name, device) of every firing alert, or None if that is unknown."""
+        try:
+            rows = self._query('ALERTS{alertstate="firing"}')
+        except (OSError, HTTPException, ValueError, KeyError):
+            return None
+        return {(row.get("alertname", ""), row.get("device", "")) for row, _ in rows}
+
+    def running_components(self) -> set[str] | None:
+        """Return the parts of the monitoring that are up, or None if that is unknown."""
+        try:
+            rows = self._query('up{job="platform"} == 1')
+        except (OSError, HTTPException, ValueError, KeyError):
+            return None
+        return {row.get("device", "") for row, _ in rows}
+
     def _ping(self, device: str) -> dict:
         url = f"{self.blackbox_url}/probe?" + urllib.parse.urlencode(
             {"module": "icmp", "target": device}

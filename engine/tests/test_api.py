@@ -19,7 +19,9 @@ def store(tmp_path):
 @pytest.fixture
 def client(store):
     app = create_app(store, TOKEN)
-    return TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"})
+    client = TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"})
+    client.store = store
+    return client
 
 
 def alert(status="firing", device="edge-router", starts_at=START):
@@ -34,8 +36,12 @@ def alert(status="firing", device="edge-router", starts_at=START):
 
 
 def send(client, *alerts):
+    """Send alerts, and play a recovery check that finds every device healthy."""
     response = client.post("/api/v1/alerts", json={"version": "4", "alerts": list(alerts)})
     assert response.status_code == 204, response.text
+    for incident in client.store.open_incidents():
+        if incident["cleared_at"]:
+            assert client.store.close(incident["id"], incident["cleared_at"], [])
 
 
 def incidents(client, **params):
@@ -66,7 +72,7 @@ def test_resolved_alert_closes_the_incident(client):
     assert incident["status"] == "resolved"
     assert incident["resolved_at"] == "2026-01-01T10:05:00.000+00:00"
     detail = client.get(f"/api/v1/incidents/{incident['id']}").json()
-    assert [event["kind"] for event in detail["events"]] == ["opened", "resolved"]
+    assert [event["kind"] for event in detail["events"]] == ["opened", "cleared", "resolved"]
 
 
 def test_late_firing_repeat_does_not_reopen(client):
@@ -106,7 +112,7 @@ def test_api_rejects_bad_credentials(client, header):
 
 def test_health_needs_no_token(client):
     client.headers.pop("Authorization")
-    assert client.get("/healthz").json() == {"status": "ok"}
+    assert client.get("/healthz").json() == {"status": "ok", "responses": "off"}
 
 
 def test_malformed_alert_is_rejected(client):
@@ -167,9 +173,9 @@ def test_timeline_includes_the_devices_own_logs_from_around_the_failure(client, 
     add("link down", FIRED - timedelta(seconds=30))
     add("other device", FIRED, device="web-server")
     add("link up", FIRED + timedelta(minutes=4))
-    add("after the end", FIRED + timedelta(minutes=6))
+    add("after the end", datetime.now(UTC) + timedelta(hours=1))
     send(client, alert())
-    assert timeline(client) == ["link: link down", "link: link up", "link: after the end"]
+    assert timeline(client) == ["link: link down", "link: link up"]
     send(client, alert("resolved"))
     assert timeline(client) == ["link: link down", "link: link up"]
 

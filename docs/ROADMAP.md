@@ -16,7 +16,8 @@ Each phase ends in something you can demo. Do them in order, because later phase
 | Syslog integration | 3 | done |
 | Diagnostic workflows and root cause | 4 | done, with written rules |
 | Wireshark traffic analysis | 5 | done, automated with `tshark` |
-| Validate recovery through simulated failures | 6 | basic version in `lab.py smoke` |
+| Automated incident response | 6 | done for one safe repair: restarting an SNMP agent |
+| Validate recovery through simulated failures | 6 | done |
 
 ## Phase 1: Working skeleton (done)
 
@@ -59,14 +60,14 @@ One path working end to end: a device fails, an alert fires, an incident opens, 
 
 **Done when:** a packet loss incident links to a capture that shows the loss. `lab.py smoke` checks this, and what the packets show for the other five faults.
 
-## Phase 6: Recovery validation and scenarios
+## Phase 6: Recovery validation and scenarios (done)
 
-- After an alert clears, probe the device again before closing the incident. Reopen it if the check fails.
-- When the engine starts, compare open incidents with the alerts that are actually firing, and close the stale ones.
-- Script the failure scenarios, and record time to detect and time to recover for each.
-- Add safe automated responses, chosen by the diagnosed cause, such as restarting an SNMP agent. Start in dry-run mode, allow only listed actions, and log every one.
+- After an alert clears, the engine checks the device again. The incident stays open until the check passes.
+- The engine compares open incidents with the alerts that are actually firing, so a lost "resolved" message leaves nothing behind.
+- Restarting a frozen SNMP agent is automated, over an SSH connection that can do nothing else. It starts in dry-run mode, has a limit, and logs every action.
+- Seven scripted scenarios, including a failure that changes into another one.
 
-**Done when:** one command runs every scenario and prints a results table.
+**Done when:** one command runs every scenario and prints a results table. That is `lab.py smoke`.
 
 ## Phase 7: Hardening and presentation
 

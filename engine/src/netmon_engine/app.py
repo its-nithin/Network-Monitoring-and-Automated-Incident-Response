@@ -18,6 +18,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .capture import Recorder
 from .checks import Checks, Diagnoser
 from .models import AlertBatch
+from .recovery import RecoveryChecker
+from .response import Responder, SshRunner
 from .store import IncidentStore
 from .syslog import SyslogReceiver, SyslogServer
 
@@ -28,6 +30,8 @@ def create_app(
     syslog: SyslogServer | None = None,
     diagnoser: Diagnoser | None = None,
     recorder: Recorder | None = None,
+    recovery: RecoveryChecker | None = None,
+    responder: Responder | None = None,
 ) -> FastAPI:
     if not token:
         raise ValueError("The API token must not be empty")
@@ -47,7 +51,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        services = [service for service in (syslog, recorder, diagnoser) if service]
+        services = [s for s in (syslog, recorder, responder, diagnoser, recovery) if s]
         for service in services:
             service.start()
         yield
@@ -59,7 +63,7 @@ def create_app(
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "responses": responder.mode if responder else "off"}
 
     @api.post("/alerts", status_code=status.HTTP_204_NO_CONTENT)
     def receive_alerts(batch: AlertBatch) -> None:
@@ -67,6 +71,8 @@ def create_app(
             opened = store.record(alert)
             if opened and diagnoser:
                 diagnoser.submit(opened)
+        if recovery and any(alert.status == "resolved" for alert in batch.alerts):
+            recovery.wake()
 
     @api.get("/incidents")
     def list_incidents(
@@ -108,5 +114,18 @@ def create_app_from_env() -> FastAPI:
         prometheus_url=os.environ["NETMON_PROMETHEUS_URL"],
     )
     recorder = Recorder(store, Path(os.environ["NETMON_CAPTURE_DIR"]), checks.blackbox_url, devices)
-    diagnoser = Diagnoser(store, checks, devices, done=recorder.submit)
-    return create_app(store, token, syslog, diagnoser, recorder)
+    responder = Responder(
+        store,
+        checks,
+        SshRunner(Path(os.environ["NETMON_SSH_DIR"])),
+        devices,
+        os.environ["NETMON_RESPONSE_MODE"],
+    )
+
+    def diagnosed(incident_id: int) -> None:
+        recorder.submit(incident_id)
+        responder.submit(incident_id)
+
+    diagnoser = Diagnoser(store, checks, devices, done=diagnosed)
+    recovery = RecoveryChecker(store, checks, devices)
+    return create_app(store, token, syslog, diagnoser, recorder, recovery, responder)

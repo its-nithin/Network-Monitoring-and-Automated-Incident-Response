@@ -7,7 +7,7 @@ python scripts/lab.py capture                save its packet capture for Wiresha
 python scripts/lab.py break edge-router      stop a device
 python scripts/lab.py break edge-router --fault latency   or link, loss, congestion, snmp
 python scripts/lab.py restore edge-router    undo any fault
-python scripts/lab.py smoke                  inject every fault and check the alerts
+python scripts/lab.py smoke                  run every failure scenario and print the results
 python scripts/lab.py check                  run every static check and unit test
 """
 
@@ -41,6 +41,13 @@ FAULTS = {
     "loss": ("PacketLoss", "packet_loss"),
     "congestion": ("LinkSaturated", "link_saturated"),
     "snmp": ("SnmpUnavailable", "snmp_unavailable"),
+}
+# The failure scenarios of `smoke`. Devices are tested at the same time. Outages come first,
+# so that a false alarm during their recovery is still noticed.
+SCENARIOS = {
+    "edge-router": ["device", "congestion", "link then device"],
+    "core-switch": ["latency", "loss"],
+    "web-server": ["link", "snmp"],
 }
 # What the packets must show for each fault.
 IN_PACKETS = {
@@ -187,8 +194,9 @@ def cmd_status(_args) -> None:
             f"{show(rtt, device, 1000, ' ms'):<13}{show(loss, device, 100, '%'):<9}"
             f"{show(load, device, 100, '%')}"
         )
+    print(f"\nAutomated responses: {get_json('ENGINE_PORT', '/healthz')['responses']}")
     open_incidents = incidents("open")
-    print(f"\nOpen incidents: {len(open_incidents)}")
+    print(f"Open incidents: {len(open_incidents)}")
     for item in open_incidents:
         print(
             f"  #{item['id']} [{item['severity']}] {item['summary']} (since {item['started_at']})"
@@ -247,11 +255,21 @@ def cmd_show(args) -> None:
             print(f"  Get the file: python scripts/lab.py capture {item['id']}")
     elif diagnosis and item["status"] == "open":
         print("\nThe packet capture is still being cut. Try again in a few seconds.")
+    if response := item["response"]:
+        print(f"\nAutomated response ({response['state']}): {response['detail']}")
+    if recovery := item["recovery"]:
+        if recovery["verified_at"]:
+            print("\nRecovery: confirmed by a fresh check")
+        else:
+            problem = recovery["problem"] or "the device is being checked"
+            print(f"\nRecovery: the alert has cleared, but not confirmed yet: {problem}")
+        for line in recovery["evidence"]:
+            print(f"  - {line}")
     print("\nTimeline:")
     for event in item["events"]:
         at = datetime.fromisoformat(event["at"]).astimezone()
         kind = event["kind"] + (f" ({event['severity']})" if event["severity"] else "")
-        print(f"  {at:%H:%M:%S}  {kind:<17} {event['message']}")
+        print(f"  {at:%H:%M:%S}  {kind:<18} {event['message']}")
 
 
 def cmd_break(args) -> None:
@@ -265,84 +283,142 @@ def cmd_restore(args) -> None:
 
 
 def cmd_smoke(_args) -> None:
-    """Inject every fault. Each must raise only its own alert, be explained, and recover."""
+    """Run every scenario. Each must raise only its own alerts, be explained, and recover."""
     if not all_healthy() or incidents("open"):
         sys.exit("Start from a healthy lab with no open incidents (see: lab.py status)")
-    # Outages come first, so that a false alarm during their recovery is still noticed.
-    plan = {
-        "edge-router": ["device", "congestion"],
-        "core-switch": ["latency", "loss"],
-        "web-server": ["link", "snmp"],
-    }
     last_id = max((i["id"] for i in incidents()), default=0)
 
-    def new_incidents(device: str) -> list[dict]:
-        return [i for i in incidents() if i["id"] > last_id and i["device"] == device]
+    def run_device(device: str) -> list[dict]:
+        results = []
+        for scenario in SCENARIOS[device]:
+            result = run_scenario(device, scenario)
+            print(f"  finished: {scenario} on {device}", flush=True)
+            results.append(result)
+        return results
 
-    def explained(device: str, count: int) -> bool:
-        found = new_incidents(device)
-        if len(found) < count:
-            return False
-        latest = incident(found[0]["id"])
-        return latest["diagnosis"] is not None and latest["capture"] is not None
-
-    def run_device(device: str) -> None:
-        for count, fault in enumerate(plan[device], start=1):
-            inject(device, fault, quiet=True)
-            # Repair only after the diagnosis and capture, or they would show a healthy device.
-            _, detect = wait_for(
-                f"{FAULTS[fault][0]} on {device}", lambda n=count: explained(device, n), 90
-            )
-            restore(device, quiet=True)
-            _, recover = wait_for(
-                f"{device} to recover from {fault}",
-                lambda: all(i["status"] == "resolved" for i in new_incidents(device)),
-                90,
-            )
-            print(
-                f"{device:<12} {fault:<11} explained {detect:3.0f}s   closed {recover:3.0f}s",
-                flush=True,
-            )
-
-    print("Testing every fault. This takes about two and a half minutes.", flush=True)
+    print("Running every scenario. This takes about four minutes.", flush=True)
     try:
         with ThreadPoolExecutor() as pool:
-            list(pool.map(run_device, plan))
+            results = [result for part in pool.map(run_device, SCENARIOS) for result in part]
     finally:
-        for device in plan:
+        for device in SCENARIOS:
             restore(device, quiet=True)
 
-    failed = False
-    for device, faults in plan.items():
-        expected = [FAULTS[fault] for fault in faults]
-        found = [incident(i["id"]) for i in reversed(new_incidents(device))]
-        actual = [(i["alertname"], (i["diagnosis"] or {}).get("cause")) for i in found]
-        if actual != expected:
-            failed = True
-            print(f"FAIL  {device}: expected {expected}, got {actual}")
-        for fault, item in zip(faults, found, strict=False):
-            findings = (item["capture"] or {}).get("findings", [])
-            if not re.search(IN_PACKETS[fault], "\n".join(findings)):
-                failed = True
-                print(f"FAIL  {device}: the packets do not show the {fault} fault: {findings}")
-            elif packet_capture(item["id"])[:4] != b"\x0a\x0d\x0d\x0a":  # the pcapng signature
-                failed = True
-                print(f"FAIL  {device}: the {fault} capture is not a Wireshark file")
+    print("\nDetected: from the fault to the incident. Recovered: from the repair to the")
+    print("incident's verified end.\n")
+    print(f"{'fault':<19}{'device':<13}{'detected':>8}{'recovered':>11}  {'repaired by':<13}alert")
+    for r in results:
+        print(
+            f"{r['scenario']:<19}{r['device']:<13}{r['detected']:>7.0f}s{r['recovered']:>10.0f}s"
+            f"  {r['repaired_by']:<13}{', '.join(alert for alert, _ in r['found'])}"
+        )
+    print()
 
-    # The cut link must be confirmed by the device's own log messages.
-    logs = [
-        event["message"]
-        for item in new_incidents("web-server")
-        for event in incident(item["id"])["events"]
-        if event["kind"] == "syslog"
+    problems = [f"{r['scenario']} on {r['device']}: {p}" for r in results for p in r["problems"]]
+    seen = {number for r in results for number in r["ids"]}
+    problems += [
+        f"unexpected {i['alertname']} on {i['device']} (incident {i['id']})"
+        for i in incidents()
+        if i["id"] > last_id and i["id"] not in seen
     ]
-    expected = [f"link-monitor: Interface data0, changed state to {s}" for s in ("down", "up")]
-    if logs[-2:] != expected:
-        failed = True
-        print(f"FAIL  web-server: expected its logs to end with {expected}, got {logs}")
-    if failed:
+    for problem in problems:
+        print(f"FAIL  {problem}")
+    if problems:
         sys.exit("Smoke test failed")
     print("Smoke test passed")
+
+
+def run_scenario(device: str, scenario: str) -> dict:
+    """Break a device, let the engine work, repair it if the engine did not, and judge."""
+    faults = scenario.split(" then ")
+    before = {i["id"] for i in incidents()}
+
+    def new() -> list[dict]:
+        """Return this scenario's incidents in full, oldest first."""
+        ids = sorted(
+            i["id"] for i in incidents() if i["device"] == device and i["id"] not in before
+        )
+        return [incident(number) for number in ids]
+
+    def explained(count: int) -> bool:
+        found = new()
+        return len(found) >= count and all(i["diagnosis"] and i["capture"] for i in found)
+
+    problems = []
+    for count, fault in enumerate(faults, start=1):
+        start = time.monotonic()
+        inject(device, fault, quiet=True)
+        wait_for(f"{FAULTS[fault][0]} on {device}", lambda n=count: len(new()) >= n, 90)
+        if count == 1:
+            detected = time.monotonic() - start
+        # Repair only after the diagnosis and capture, or they would show a healthy device.
+        wait_for(f"{device} to be explained", lambda n=count: explained(n), 60)
+
+    if len(faults) > 1:
+        # The first alert has cleared, because the failure changed. Nothing is repaired, so
+        # its incident must stay open.
+        wait_for(
+            f"the recovery check to reject {device}",
+            lambda: new()[0]["recovery"] and new()[0]["recovery"]["problem"],
+            60,
+        )
+        if any(i["status"] != "open" for i in new()):
+            problems.append("an incident closed although the device was still broken")
+
+    repaired_by = "lab.py"
+    if faults == ["snmp"]:
+        wait_for(
+            "the automated response",
+            lambda: new()[0]["response"] and new()[0]["response"]["state"] != "running",
+            60,
+        )
+        state = new()[0]["response"]["state"]
+        if state == "succeeded":
+            repaired_by = "engine"
+        elif state != "dry-run":
+            problems.append(f"the automated response {state}: {new()[0]['response']['detail']}")
+    start = time.monotonic()
+    if repaired_by != "engine":  # otherwise lab.py must not help, or it would hide a failure
+        restore(device, quiet=True)
+    wait_for(
+        f"{device} to recover from {scenario}",
+        lambda: all(i["status"] == "resolved" for i in new()),
+        120,
+    )
+    recovered = time.monotonic() - start
+
+    items = new()
+    if repaired_by == "engine":
+        times = (items[0]["response"]["at"], items[0]["recovery"]["verified_at"])
+        began, ended = (datetime.fromisoformat(at) for at in times)
+        recovered = (ended - began).total_seconds()
+    found = [(i["alertname"], (i["diagnosis"] or {}).get("cause")) for i in items]
+    expected = [FAULTS[fault] for fault in faults]
+    if found != expected:
+        problems.append(f"expected {expected}, got {found}")
+    if not all(i["recovery"] and i["recovery"]["verified_at"] for i in items):
+        problems.append("an incident closed without a recovery check")
+    findings = "\n".join(items[0]["capture"]["findings"])
+    if not re.search(IN_PACKETS[faults[0]], findings):
+        problems.append(f"the packets do not show the fault: {findings}")
+    elif packet_capture(items[0]["id"])[:4] != b"\x0a\x0d\x0d\x0a":  # the pcapng signature
+        problems.append("the capture is not a Wireshark file")
+    if scenario == "link":
+        # The device's own log messages must confirm the cut link.
+        logs = [e["message"] for e in items[0]["events"] if e["kind"] == "syslog"]
+        wanted = [f"link-monitor: Interface data0, changed state to {s}" for s in ("down", "up")]
+        if logs[-2:] != wanted:
+            problems.append(f"expected its logs to end with {wanted}, got {logs}")
+    return {
+        "scenario": scenario,
+        "device": device,
+        "detected": detected,
+        "recovered": recovered,
+        "repaired_by": repaired_by,
+        "found": found,
+        "ids": [i["id"] for i in items],
+        "problems": problems,
+    }
 
 
 def cmd_check(_args) -> None:
@@ -392,7 +468,11 @@ def main() -> None:
         ("capture", cmd_capture, "save an incident's packets for Wireshark"),
         ("break", cmd_break, "inject a fault"),
         ("restore", cmd_restore, "undo a fault"),
-        ("smoke", cmd_smoke, "end-to-end test on the running lab"),
+        (
+            "smoke",
+            cmd_smoke,
+            "run every failure scenario on the running lab, and print the results",
+        ),
         ("check", cmd_check, "static checks and unit tests"),
     ):
         command = sub.add_parser(name, help=text)

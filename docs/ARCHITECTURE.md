@@ -16,10 +16,12 @@
 2. Recording rules turn those samples into availability, loss, round trip and link utilization. The alerts and the dashboard both use these numbers, so they always agree.
 3. Alert rules act on them. A condition must hold for a while before it fires, so one lost ping raises nothing.
 4. Alertmanager groups alerts by device and posts them to the engine.
-5. The engine opens one incident per failure and closes it when the alert clears.
+5. The engine opens one incident per failure.
 6. The engine then checks the device again itself, and works out the probable cause.
 7. It also saves the packets from around the failure, and says what they show.
-8. Devices also send their own logs to the engine, which shows them in the incident's timeline.
+8. If the cause is one that is safe to repair, it repairs it, or records what it would have done.
+9. When the alert clears, the engine checks the device again, and closes the incident only if it is healthy.
+10. Devices also send their own logs to the engine, which shows them in the incident's timeline.
 
 ## Telling failures apart
 
@@ -73,6 +75,7 @@ Rules then turn the results into a cause. The first match wins:
 | Loss, with interface errors | Faulty cable, transceiver or port |
 | Loss, delay, or both | A problem on the path |
 | Nothing wrong, but a check could not run | Inconclusive: repair the monitoring first |
+| Nothing wrong, but no link load reading yet | Inconclusive: wait for a reading |
 | Nothing wrong | Inconclusive: it cleared before the checks |
 
 Design rules:
@@ -80,8 +83,44 @@ Design rules:
 - **Evidence only.** The rules never see the alert's name, so a misleading alert cannot bias them.
 - **"Failed" is not "unknown".** If an exporter is down, the diagnosis blames the monitoring, not the device.
 - **Logs are quoted, not trusted.** Syslog can be forged, so device messages appear as evidence but never decide the cause.
-- **No shell and no credentials.** The checks are HTTP requests to the exporters. The engine runs no commands and does not know the SNMP passwords.
+- **No shell and no SNMP passwords.** The checks are HTTP requests to the exporters. The only command that the engine ever runs is the restricted SSH call described under [Automated responses](#automated-responses).
 - **Inventory devices only.** The name in an alert is never probed unless it is in the inventory.
+
+## Recovery check
+
+A cleared alert does not prove a repair. Cut a device's link and then switch the device off: `DataLinkDown` clears, because the failure has changed into `DeviceDown`, but nothing has been fixed.
+
+So the engine keeps an incident open until two things are true:
+
+1. Prometheus is no longer firing its alert.
+2. A fresh round of the diagnosis checks finds nothing wrong with the device. A check that could not run counts as not healthy.
+
+While an incident is open, the engine repeats this every 10 seconds.
+
+- **Lost messages do no harm.** The engine asks Prometheus which alerts are firing, so an incident also closes if Alertmanager's "resolved" message never arrives, for example because the lab was stopped.
+- **An alert that fires again during the check** keeps the incident open.
+- **The recorded end** is when the alert cleared, and the time of the confirmation is stored next to it. A new failure in between opens its own incident.
+- **Alerts about the monitoring itself** close when Prometheus reaches the component again.
+
+## Automated responses
+
+The engine repairs only what is on a fixed list. Today that is one entry:
+
+| Diagnosed cause | Action |
+|---|---|
+| SNMP agent stopped or hung | `restart-snmp` |
+
+Restarting an agent interrupts monitoring for a second and does not touch traffic. Other causes need a person: the engine cannot know, for example, whether an interface was switched off on purpose.
+
+What keeps it safe:
+
+- **Dry-run by default.** `RESPONSE_MODE=active` turns it on. Any other unknown value stops the engine from starting.
+- **The device decides what may run.** The engine connects over SSH on the management network, and the device's server runs the same script for every login. It accepts the word `restart-snmp` and nothing else: no shell, no file transfer, no port forwarding, no password.
+- **No root over SSH.** The SSH server runs as an unprivileged user. Its script only leaves a request, and a separate loop on the device restarts the agent.
+- **Both sides are verified.** The device accepts only the engine's key, and the engine accepts only the device's known host key. The keys are created on the first start, and each private key stays in a Docker volume that only its owner can read.
+- **Checked before and after.** The engine first confirms that the agent still does not answer. Afterwards, only an SNMP answer counts as success.
+- **Never in a loop.** Each incident gets one attempt. It is recorded before it runs, so a crash cannot repeat it. After 3 repairs of a device in 10 minutes the engine refuses, and says that a person has to look.
+- **Everything is logged.** The incident shows each step, and the device reports the request in its own log.
 
 ## Packet capture
 
@@ -153,8 +192,8 @@ The engine's own log counts the messages it dropped, once a minute.
 - **No default passwords.** `lab.py` generates them into `.env`, which git ignores.
 - **The incident API needs a token.** The engine is on the management network to receive syslog, so devices can reach its API too. Without the token they can see only the API's documentation and health check.
 - **Ports are published on 127.0.0.1 only.** Prometheus and Alertmanager have no sign-in, so they must stay local. Exposing them needs a reverse proxy with authentication.
-- **The engine cannot control Docker.** Access to the Docker socket amounts to root on the host. Faults are injected from the host by `lab.py`.
-- **Containers drop all Linux capabilities.** Devices get back two: one to bind port 161 and one to change their own links. The packet tap gets back one, to capture.
+- **The engine cannot control Docker.** Access to the Docker socket amounts to root on the host. Faults are injected from the host by `lab.py`, and repairs go through SSH, as they would on real devices.
+- **Containers drop all Linux capabilities.** Devices get back four: one to bind port 161, one to change their own links, and two that let the SSH server give up root. The packet tap gets back one, to capture.
 - **The packet tap runs in Docker's host network.** It has to, to see the virtual switch. An attacker who took it over could also capture the traffic of other containers on the machine, which is why it takes no input. Do not run the lab next to containers with sensitive traffic.
 
 ## Design choices
@@ -169,13 +208,15 @@ The engine's own log counts the messages it dropped, once a minute.
 
 - If `snmp-exporter` dies, every device raises `SnmpUnavailable` as well as `MonitoringComponentDown`. The diagnosis of each says that the monitoring is at fault, not the device.
 - If `blackbox-exporter` dies, dead devices are not detected. `MonitoringComponentDown` is the warning sign.
-- If a fault is repaired while the monitoring stack is stopped, its incident stays open, because the "resolved" message is never sent. Repair faults and wait for 0 open incidents before running `down`.
-- An incident closes when its alert clears. Phase 6 adds an independent recovery check.
+- An incident cannot close while Prometheus or an exporter is down, because recovery cannot be confirmed.
+- The recovery check judges the whole device. If a second problem starts, the first incident stays open until both are fixed.
+- The recovery check is a snapshot of a few seconds. A fault that comes and goes can pass it, and then opens a new incident.
 - A diagnosis is made once, when the incident opens. It is not updated if the situation changes.
 - The rules name one cause. If a device has two problems at once, the evidence shows both, but the first matching rule wins.
 - With 30 pings, loss close to the 5% alert level can look healthy, and the diagnosis then says "inconclusive".
 - Only the data network is captured. For an SNMP problem the packets show a healthy device, because SNMP uses the management network.
 - The ring holds two minutes, or less if traffic is heavy. A capture says which period it covers.
+- `lab.py down --wipe` also deletes the SSH keys. The next `up` creates new ones.
 - After an engine restart, the address of a device that is stopped at that moment is not known, so its incident gets no capture.
 - Docker Desktop's virtual machine can have a slow clock that is corrected in jumps. On the test machine it jumped about 2 seconds every half minute, so times in timelines and captures can be off by that much.
 - The checks measure from one place, so they can blame the path but not name the faulty hop.

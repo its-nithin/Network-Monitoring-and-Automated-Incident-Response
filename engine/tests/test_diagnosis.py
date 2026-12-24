@@ -56,6 +56,8 @@ SNMP_UNKNOWN = {**NO_SNMP, "snmp": None}
         ({"metrics": False, "load_in": None, "load_out": None}, "monitoring_fault"),
         # The remaining checks can still be enough.
         ({**SNMP_UNKNOWN, "answered": 21}, "packet_loss"),
+        # Just after a restart, Prometheus answers but has no reading yet.
+        ({"load_in": None, "load_out": None}, "no_reading"),
     ],
 )
 def test_cause_follows_from_the_evidence(changes, cause):
@@ -96,6 +98,7 @@ class FakeNetwork:
         self.load = {"in": "0.01", "out": "0.02"}
         self.down = set()  # parts of the monitoring that refuse connections
         self.urls = []
+        self.rows = None  # overrides Prometheus's answer
         self.pinged = 0
         self.lock = threading.Lock()
 
@@ -122,7 +125,9 @@ class FakeNetwork:
                     f"ifOperStatus{{{labels.format(name)}}} {o}\n"
                     for name, a, o in (("mgmt0", 1, 1), ("data0", admin, oper))
                 )
-            if "link_utilization" in url:
+            if self.rows is not None:
+                rows = self.rows
+            elif "link_utilization" in url:
                 rows = [({"direction": d}, value) for d, value in self.load.items()]
             elif "increase" in url:
                 rows = [({}, "0")]

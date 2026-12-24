@@ -1,10 +1,10 @@
 # Network Monitoring & Automated Incident Response
 
-A network monitoring lab that detects failures, works out what kind of failure it is, and tracks each one as an incident until the network recovers.
+A network monitoring lab that detects failures, works out the cause, and tracks each one as an incident until a fresh check confirms that the network has recovered. It can repair a frozen SNMP agent by itself.
 
 It runs entirely in Docker: three simulated devices, Prometheus, Alertmanager, Grafana, and a Python incident engine.
 
-**Status:** phases 1 to 5 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
+**Status:** phases 1 to 6 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
 
 ## Requirements
 
@@ -65,6 +65,8 @@ Then repair it:
 python scripts/lab.py restore web-server
 ```
 
+The incident does not close when the alert clears. It closes when the engine has checked the device again and found it healthy, usually within 30 seconds of the repair.
+
 | Fault | What it does | Alert | Diagnosed cause |
 |---|---|---|---|
 | `device` (default) | Stops the device | `DeviceDown` | The device is off, has crashed, or has lost both networks |
@@ -76,17 +78,33 @@ python scripts/lab.py restore web-server
 
 A device has one fault at a time. A new fault replaces the old one, except that a stopped device must be restored first.
 
+## Automated repairs
+
+The engine can repair one cause by itself: a stopped or frozen SNMP agent. By default it runs in **dry-run** mode, and only records what it would have done. To let it act, set this in `.env` (add the line if it is missing), then run `up`:
+
+```
+RESPONSE_MODE=active
+```
+
+Then freeze an agent, and watch the engine restart it:
+
+```powershell
+python scripts/lab.py break web-server --fault snmp
+```
+
+Every action is listed in the incident. [Architecture](docs/ARCHITECTURE.md#automated-responses) explains what keeps this safe.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `up` | Build and start the lab, then wait until it is healthy |
-| `status` | Show each device's health, round trip, loss and link load, plus open incidents |
-| `show [id]` | Show an incident's cause, evidence, packet findings and timeline. The default is the latest incident |
+| `status` | Show each device's health, round trip, loss and link load, plus the response mode and open incidents |
+| `show [id]` | Show an incident's cause, evidence, packet findings, automated response, recovery and timeline. The default is the latest incident |
 | `capture [id]` | Save an incident's packets to `captures/` for Wireshark. The default is the latest incident |
 | `break <device> --fault <fault>` | Inject one of the faults above |
 | `restore <device>` | Undo any fault |
-| `smoke` | Inject every fault, and check the alert, the diagnosed cause, the captured packets and the recovery |
+| `smoke` | Run every failure scenario and print the results: time to detect, time to recover, and who repaired it. Checks the alert, cause, packets and recovery of each |
 | `check` | Validate all config, test the alert rules, run the engine tests, and lint the Python code |
 | `down` | Stop the lab. Add `--wipe` to delete stored data too |
 

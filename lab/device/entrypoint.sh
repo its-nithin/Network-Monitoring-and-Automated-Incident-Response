@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts a simulated network device: an SNMPv3 agent on the management interface, and
-# a link monitor that reports over syslog.
+# Starts a simulated network device: an SNMPv3 agent and a restricted SSH server on the
+# management interface, and a link monitor that reports over syslog.
 set -eu
 : "${DEVICE_ROLE:?}" "${LINK_CAPACITY_MBIT:?}" "${SNMP_AUTH_PASSWORD:?}" "${SNMP_PRIV_PASSWORD:?}"
 
@@ -30,4 +30,22 @@ override .1.3.6.1.2.1.31.1.1.1.15.${data_index} uinteger ${LINK_CAPACITY_MBIT}
 CONF
 
 link-monitor &
-exec snmpd -f -Lo -C -c /run/snmpd.conf
+
+# The SSH server needs no root rights, because it only ever runs /usr/local/bin/repair.
+setpriv --reuid repair --regid repair --clear-groups \
+  /usr/sbin/sshd -D -e -f /etc/netmon-sshd_config -o "ListenAddress=${mgmt_ip}" &
+
+# Act on repair requests. Only the file's existence counts, never its content. A frozen
+# agent ignores every signal except KILL.
+while sleep 1; do
+  if [ -e /run/repair/restart-snmp ]; then
+    rm -f /run/repair/restart-snmp
+    pkill -KILL -x snmpd || true
+  fi
+done &
+
+while :; do
+  snmpd -f -Lo -C -c /run/snmpd.conf || true
+  echo "The SNMP agent stopped. Starting it again." >&2
+  sleep 1
+done

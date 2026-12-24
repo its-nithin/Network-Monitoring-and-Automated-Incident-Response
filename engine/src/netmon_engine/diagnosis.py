@@ -107,7 +107,8 @@ def _diagnose_performance(facts: Facts) -> Diagnosis:
                 "Find the source of the traffic, then limit it or add capacity.",
             )
 
-    if facts.load_in is None or facts.load_out is None:
+    load_known = facts.load_in is not None and facts.load_out is not None
+    if not load_known:
         load = "but its link load could not be checked"
     else:
         load = "and its link is not full"
@@ -141,6 +142,12 @@ def _diagnose_performance(facts: Facts) -> Diagnosis:
         return _monitoring_fault("SNMP")
     if not facts.metrics:
         return _monitoring_fault("link load")
+    if not load_known:
+        return Diagnosis(
+            "no_reading",
+            "Inconclusive: there is no reading of the link load yet",
+            "Wait half a minute. If there is still no reading, check the SNMP agent.",
+        )
     return Diagnosis(
         "cleared",
         "Inconclusive: everything was working again by the time of the checks",

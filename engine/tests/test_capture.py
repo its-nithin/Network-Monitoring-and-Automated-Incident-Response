@@ -151,7 +151,7 @@ def analyzer(tmp_path):
 
 def open_incident(store, device="edge-router", *, name="PacketLoss", ago=5, resolved_ago=None):
     now = datetime.now(UTC)
-    return store.record(
+    opened = store.record(
         Alert(
             status="firing" if resolved_ago is None else "resolved",
             fingerprint=f"fp-{name}-{device}",
@@ -160,6 +160,10 @@ def open_incident(store, device="edge-router", *, name="PacketLoss", ago=5, reso
             endsAt=now - timedelta(seconds=resolved_ago or 0),
         )
     )
+    for incident in store.open_incidents():
+        if incident["cleared_at"]:
+            store.close(incident["id"], incident["cleared_at"], [])
+    return opened
 
 
 def wait_for_capture(store, incident_id):
