@@ -61,3 +61,13 @@ scrape_configs:
         labels: { device: snmp-exporter }
       - targets: ["blackbox-exporter:9115"]
         labels: { device: blackbox-exporter }
+
+  # Incident counts and recovery times. A separate job, so that only the engine ever
+  # receives its token.
+  - job_name: engine
+    honor_labels: true # an incident's device is the affected one, not the engine
+    authorization:
+      credentials_file: /run/secrets/engine_token
+    static_configs:
+      - targets: ["engine:8000"]
+        labels: { device: engine }

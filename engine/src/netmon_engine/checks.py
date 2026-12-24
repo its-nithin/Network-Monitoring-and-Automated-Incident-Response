@@ -74,7 +74,7 @@ class Checks:
     def running_components(self) -> set[str] | None:
         """Return the parts of the monitoring that are up, or None if that is unknown."""
         try:
-            rows = self._query('up{job="platform"} == 1')
+            rows = self._query('up{job=~"platform|engine"} == 1')
         except (OSError, HTTPException, ValueError, KeyError):
             return None
         return {row.get("device", "") for row, _ in rows}

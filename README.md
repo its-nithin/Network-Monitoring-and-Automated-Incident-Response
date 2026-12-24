@@ -1,10 +1,33 @@
 # Network Monitoring & Automated Incident Response
 
+[![checks](https://github.com/its-nithin/Network-Monitoring-and-Automated-Incident-Response/actions/workflows/checks.yml/badge.svg)](https://github.com/its-nithin/Network-Monitoring-and-Automated-Incident-Response/actions/workflows/checks.yml)
+
 A network monitoring lab that detects failures, works out the cause, and tracks each one as an incident until a fresh check confirms that the network has recovered. It can repair a frozen SNMP agent by itself.
 
 It runs entirely in Docker: three simulated devices, Prometheus, Alertmanager, Grafana, and a Python incident engine.
 
-**Status:** phases 1 to 6 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
+![A link is cut and restored by hand, then a frozen SNMP agent is repaired by the engine](docs/demo.gif)
+
+*The recording is sped up. First a link is cut and restored by hand. Then an SNMP agent freezes, and the engine repairs it.*
+
+## Measured results
+
+`python scripts/lab.py smoke` breaks the lab in seven ways and measures each one. This is one run on a laptop, with automated repairs switched on:
+
+| Fault | Detected | Recovered | Repaired by |
+|---|---|---|---|
+| Device stopped | 25 s | 23 s | `lab.py` |
+| Link cut | 26 s | 11 s | `lab.py` |
+| Link cut, then the device stopped | 29 s | 23 s | `lab.py` |
+| Latency of 200 ms | 47 s | 24 s | `lab.py` |
+| Packet loss of 30% | 50 s | 40 s | `lab.py` |
+| Link congestion | 51 s | 21 s | `lab.py` |
+| SNMP agent frozen | 47 s | 16 s | **the engine** |
+
+- **Detected** is the time from the fault to the open incident.
+- **Recovered** is the time from the repair to the verified end of the incident. It does not include the time that a person needs to notice and react.
+
+These are times from a small lab with short alert delays, not from a real network. [Architecture](docs/ARCHITECTURE.md) explains how it works and lists its known limits, and the [roadmap](docs/ROADMAP.md) shows how it was built.
 
 ## Requirements
 
@@ -16,6 +39,8 @@ It runs entirely in Docker: three simulated devices, Prometheus, Alertmanager, G
 ## Quick start
 
 ```powershell
+git clone https://github.com/its-nithin/Network-Monitoring-and-Automated-Incident-Response.git
+cd Network-Monitoring-and-Automated-Incident-Response
 python scripts/lab.py up
 ```
 
@@ -29,6 +54,8 @@ The first run creates `.env` with random passwords, builds the images, and waits
 | Incident API | http://localhost:8000/docs | `ENGINE_TOKEN` from `.env` |
 
 If a port is taken, change it in `.env` and run `up` again.
+
+Grafana has two dashboards: **Network overview**, and **Incidents**, which shows open incidents, the mean time to recover, and what the engine repaired.
 
 ## Break something
 
@@ -94,23 +121,36 @@ python scripts/lab.py break web-server --fault snmp
 
 Every action is listed in the incident. [Architecture](docs/ARCHITECTURE.md#automated-responses) explains what keeps this safe.
 
+## Notifications
+
+The engine can post to a Slack or Discord channel when an incident opens, when an automated repair fails, and when a recovery is confirmed. Create an incoming webhook in [Slack](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) or [Discord](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks), put its address in `.env`, then run `up`:
+
+```
+NOTIFY_WEBHOOK_URL=https://...
+```
+
+Treat the address like a password: anyone who has it can post to your channel. `lab.py status` shows whether notifications are on.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `up` | Build and start the lab, then wait until it is healthy |
-| `status` | Show each device's health, round trip, loss and link load, plus the response mode and open incidents |
+| `up` | Build and start the lab, undo any fault, then wait until it is healthy |
+| `status` | Show each device's health, round trip, loss and link load, plus the response mode, notifications and open incidents |
 | `show [id]` | Show an incident's cause, evidence, packet findings, automated response, recovery and timeline. The default is the latest incident |
 | `capture [id]` | Save an incident's packets to `captures/` for Wireshark. The default is the latest incident |
 | `break <device> --fault <fault>` | Inject one of the faults above |
 | `restore <device>` | Undo any fault |
 | `smoke` | Run every failure scenario and print the results: time to detect, time to recover, and who repaired it. Checks the alert, cause, packets and recovery of each |
 | `check` | Validate all config, test the alert rules, run the engine tests, and lint the Python code |
+| `scan` | Look for known vulnerabilities in the images that this project builds. Fails if a serious one has a fix |
 | `down` | Stop the lab. Add `--wipe` to delete stored data too |
 
 Edited alert rules and dashboards are picked up within 30 seconds. For any other config change, run `docker compose restart <service>`. The device inventory is `monitoring/prometheus/targets/devices.json`; after editing it, restart `engine`.
 
 Run `down` when you finish. After a Docker restart the monitoring services come back on their own but the devices do not, so they show as down until you run `up`.
+
+GitHub runs `check` and `scan` on every push to `main`, on pull requests, and once a week.
 
 In VS Code, the same commands are under **Terminal > Run Task**.
 
@@ -123,5 +163,6 @@ capture/              the packet tap and its tshark analyzer
 monitoring/           Prometheus, Alertmanager, Grafana and exporter config
 engine/               the Python incident engine and its tests
 scripts/lab.py        controls the lab
+.github/workflows/    the checks that run on GitHub
 docs/                 architecture and roadmap
 ```

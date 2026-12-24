@@ -32,7 +32,7 @@ groups:
           summary: "{{ $labels.device }} answers ping but not SNMP"
 
       - alert: MonitoringComponentDown
-        expr: up{job="platform"} == 0
+        expr: up{job=~"platform|engine"} == 0
         for: 30s
         labels:
           severity: critical

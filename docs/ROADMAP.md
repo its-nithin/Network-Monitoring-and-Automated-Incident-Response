@@ -69,11 +69,17 @@ One path working end to end: a device fails, an alert fires, an incident opens, 
 
 **Done when:** one command runs every scenario and prints a results table. That is `lab.py smoke`.
 
-## Phase 7: Hardening and presentation
+## Phase 7: Hardening and presentation (done)
 
-- Run `lab.py check` and an image vulnerability scan in GitHub Actions.
-- Add notifications to Slack, Discord or email.
-- Add a Grafana view of incidents and mean time to recover.
-- Record a demo, and put the measured results from phase 6 in the README.
+- GitHub Actions runs `lab.py check` and an image vulnerability scan on every push, and once a week.
+- Notifications to Slack or Discord when an incident opens, a repair fails, or a recovery is confirmed.
+- A Grafana dashboard with open incidents, mean time to recover, and automated repairs.
+- A demo recording and the measured results in the README.
 
 **Done when:** someone else can clone the repository and run the demo from the README.
+
+## Ideas for later
+
+- Alert levels that learn what is normal for each device, instead of fixed ones.
+- Run the failure scenarios on GitHub too, if its machines support the network faults.
+- Syslog over TLS, and real devices or GNS3 in the inventory.

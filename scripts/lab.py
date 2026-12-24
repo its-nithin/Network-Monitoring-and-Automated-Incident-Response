@@ -9,6 +9,7 @@ python scripts/lab.py break edge-router --fault latency   or link, loss, congest
 python scripts/lab.py restore edge-router    undo any fault
 python scripts/lab.py smoke                  run every failure scenario and print the results
 python scripts/lab.py check                  run every static check and unit test
+python scripts/lab.py scan                   look for known vulnerabilities in the lab's images
 """
 
 import argparse
@@ -18,6 +19,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -33,6 +35,15 @@ INVENTORY = json.loads(
 )
 DEVICES = [device for group in INVENTORY for device in group["targets"]]
 CAPTURES = ROOT / "captures"
+# The images that this project builds, by the service that builds each one.
+IMAGES = {
+    "engine": "netmon-engine:dev",
+    "keygen": "netmon-device:dev",
+    "tap": "netmon-capture:dev",
+}
+# Grype 0.124.0, pinned to its content, because a scanner is a good target for attackers.
+SCANNER = "anchore/grype@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77"
+SCANNER_VOLUME = "netmon-grype"
 # Each fault, the one alert it must raise, and the cause the engine must find.
 FAULTS = {
     "device": ("DeviceDown", "device_unreachable"),
@@ -165,6 +176,10 @@ def all_healthy() -> bool:
 
 def cmd_up(_args) -> None:
     ensure_env()
+    running = compose("ps", "--services", "--status", "running", quiet=True).split()
+    for device in DEVICES:
+        if device in running:
+            restore(device, quiet=True)
     compose("up", "-d", "--build")
     _, seconds = wait_for("all services and devices to be healthy", all_healthy, 120)
     ports = env()
@@ -177,6 +192,8 @@ def cmd_up(_args) -> None:
 
 def cmd_down(args) -> None:
     compose("down", *(["--volumes"] if args.wipe else []))
+    if args.wipe:  # the scanner's database is not part of the Compose project
+        subprocess.run(["docker", "volume", "rm", "--force", SCANNER_VOLUME], check=True)
 
 
 def cmd_status(_args) -> None:
@@ -194,7 +211,9 @@ def cmd_status(_args) -> None:
             f"{show(rtt, device, 1000, ' ms'):<13}{show(loss, device, 100, '%'):<9}"
             f"{show(load, device, 100, '%')}"
         )
-    print(f"\nAutomated responses: {get_json('ENGINE_PORT', '/healthz')['responses']}")
+    engine = get_json("ENGINE_PORT", "/healthz")
+    print(f"\nAutomated responses: {engine['responses']}")
+    print(f"Notifications: {engine['notifications']}")
     open_incidents = incidents("open")
     print(f"Open incidents: {len(open_incidents)}")
     for item in open_incidents:
@@ -455,6 +474,38 @@ def cmd_check(_args) -> None:
     sys.exit(any(r.returncode for r in results.values()))
 
 
+def cmd_scan(_args) -> None:
+    """Fail if an image has a known vulnerability of high or critical severity with a fix."""
+    ensure_env()
+    compose("build", "--quiet", *IMAGES, quiet=True)
+    grype = ["docker", "run", "--rm", "--env", "GRYPE_CHECK_FOR_APP_UPDATE=false",
+             "--volume", f"{SCANNER_VOLUME}:/db", "--env", "GRYPE_DB_CACHE_DIR=/db"]  # fmt: skip
+    print("Updating the vulnerability database. The first time takes a minute or two.", flush=True)
+    subprocess.run([*grype, SCANNER, "--quiet", "db", "update"], check=True)
+
+    with tempfile.TemporaryDirectory() as folder:
+
+        def scan(name: str) -> subprocess.CompletedProcess:
+            # The scanner gets a copy of the image, no network, and no access to Docker.
+            image = IMAGES[name]
+            subprocess.run(["docker", "save", image, "-o", f"{folder}/{name}.tar"], check=True)
+            return subprocess.run(
+                [*grype, "--network", "none", "--volume", f"{folder}:/in:ro",
+                 "--env", "GRYPE_DB_AUTO_UPDATE=false", SCANNER, "--quiet",
+                 f"docker-archive:/in/{name}.tar", "--only-fixed", "--fail-on", "high"],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )  # fmt: skip
+
+        with ThreadPoolExecutor() as pool:
+            results = dict(zip(IMAGES.values(), pool.map(scan, IMAGES), strict=True))
+    for image, result in results.items():
+        print(f"{'pass' if result.returncode == 0 else 'FAIL'}  {image}")
+        if result.returncode != 0:
+            print(result.stdout + result.stderr)
+    if any(r.returncode for r in results.values()):
+        sys.exit("To install the newest fixes, run: docker compose build --no-cache --pull")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -474,6 +525,7 @@ def main() -> None:
             "run every failure scenario on the running lab, and print the results",
         ),
         ("check", cmd_check, "static checks and unit tests"),
+        ("scan", cmd_scan, "look for known vulnerabilities in the lab's images"),
     ):
         command = sub.add_parser(name, help=text)
         command.set_defaults(func=func)

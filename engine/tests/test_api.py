@@ -112,7 +112,11 @@ def test_api_rejects_bad_credentials(client, header):
 
 def test_health_needs_no_token(client):
     client.headers.pop("Authorization")
-    assert client.get("/healthz").json() == {"status": "ok", "responses": "off"}
+    assert client.get("/healthz").json() == {
+        "status": "ok",
+        "responses": "off",
+        "notifications": "off",
+    }
 
 
 def test_malformed_alert_is_rejected(client):

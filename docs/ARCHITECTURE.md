@@ -22,6 +22,7 @@
 8. If the cause is one that is safe to repair, it repairs it, or records what it would have done.
 9. When the alert clears, the engine checks the device again, and closes the incident only if it is healthy.
 10. Devices also send their own logs to the engine, which shows them in the incident's timeline.
+11. If notifications are on, the engine posts the start, the end, and any failed repair to Slack or Discord.
 
 ## Telling failures apart
 
@@ -122,6 +123,26 @@ What keeps it safe:
 - **Never in a loop.** Each incident gets one attempt. It is recorded before it runs, so a crash cannot repeat it. After 3 repairs of a device in 10 minutes the engine refuses, and says that a person has to look.
 - **Everything is logged.** The incident shows each step, and the device reports the request in its own log.
 
+## Notifications
+
+The engine sends these messages itself, not Alertmanager, because only the engine knows the probable cause and whether a recovery was verified.
+
+- **Three kinds of message.** An incident opened, an automated repair failed or was refused, and a recovery was confirmed. Each is sent once per incident.
+- **Waits for the cause.** The first message waits up to 20 seconds for the diagnosis.
+- **No old news.** Turning notifications on announces only incidents that are still open. A recovery is sent only if its start was announced.
+- **Failures do no harm.** If the channel cannot be reached, the engine tries again later, at most 5 minutes apart. Incidents are not affected.
+- **The address is a secret.** It must use HTTPS, and the engine never writes it to its log.
+- **Device logs are left out,** because anyone who controls a device can write them. Other text is escaped, so it cannot mention people or format itself.
+
+## Incident metrics
+
+Prometheus reads the engine's `/metrics`, and the Incidents dashboard shows them. The engine calculates them from its database each time, so a restart loses nothing.
+
+- **Mean time to recover** runs from the alert to the verified recovery, so it includes the time until somebody repairs the fault. `lab.py smoke` measures from the repair instead.
+- **The token goes only to the engine.** It has its own scrape job, so the exporters never see it.
+- **Few time series.** Only the open and the latest incidents are listed one by one, 20 at most.
+- **A dead engine shows as "NO DATA",** never as "no incidents", and raises `MonitoringComponentDown` in Prometheus.
+
 ## Packet capture
 
 The diagnosis says what the checks measured. The packets show what happened on the network, including the start of the failure.
@@ -196,6 +217,13 @@ The engine's own log counts the messages it dropped, once a minute.
 - **Containers drop all Linux capabilities.** Devices get back four: one to bind port 161, one to change their own links, and two that let the SSH server give up root. The packet tap gets back one, to capture.
 - **The packet tap runs in Docker's host network.** It has to, to see the virtual switch. An attacker who took it over could also capture the traffic of other containers on the machine, which is why it takes no input. Do not run the lab next to containers with sensitive traffic.
 
+## Supply chain
+
+- **`lab.py scan` checks the three images that this project builds** with Grype. It fails if a vulnerability of high or critical severity has a fix. Findings without a fix are not listed, because nothing can be done about them yet.
+- **The scanner gets little access.** It is pinned to its content, reads a copy of each image, and scans without a network. It never gets the Docker socket.
+- **Images install security updates when they are built,** on top of a pinned base image.
+- **On GitHub,** actions are pinned to commits and the job can only read the repository. The scan also runs weekly, because new vulnerabilities appear without a commit.
+
 ## Design choices
 
 | Choice | Instead of | Why |
@@ -206,6 +234,9 @@ The engine's own log counts the messages it dropped, once a minute.
 
 ## Known limits
 
+- The images from other projects (Prometheus, Alertmanager, Grafana and the exporters) are pinned to a version but not scanned. Update them by hand.
+- If the engine is down, nobody is notified. A real setup needs a second system that watches this one.
+- If the engine stops right after sending a message, it can send that message again after the restart.
 - If `snmp-exporter` dies, every device raises `SnmpUnavailable` as well as `MonitoringComponentDown`. The diagnosis of each says that the monitoring is at fault, not the device.
 - If `blackbox-exporter` dies, dead devices are not detected. `MonitoringComponentDown` is the warning sign.
 - An incident cannot close while Prometheus or an exporter is down, because recovery cannot be confirmed.

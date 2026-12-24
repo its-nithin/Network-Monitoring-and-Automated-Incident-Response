@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS responses (
     state       TEXT NOT NULL, -- running, succeeded, failed, refused or dry-run
     detail      TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notifications (
+    incident_id INTEGER NOT NULL REFERENCES incidents (id),
+    kind        TEXT NOT NULL, -- opened, repair or recovered
+    sent_at     TEXT NOT NULL,
+    PRIMARY KEY (incident_id, kind)
+);
 CREATE TABLE IF NOT EXISTS logs (
     id          INTEGER PRIMARY KEY,
     received_at TEXT NOT NULL,
@@ -315,6 +321,54 @@ class IncidentStore:
             interrupted = [row["incident_id"] for row in rows]
         for incident_id in interrupted:
             self.finish_response(incident_id, "failed", detail)
+
+    def history(self) -> list[dict]:
+        """Return every incident with its results in brief, newest first."""
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT i.id, i.alertname, i.device, i.status, i.started_at, i.resolved_at,
+                          d.cause, r.verified_at, a.state AS response
+                   FROM incidents AS i
+                   LEFT JOIN diagnoses AS d ON d.incident_id = i.id
+                   LEFT JOIN recoveries AS r ON r.incident_id = i.id
+                   LEFT JOIN responses AS a ON a.incident_id = i.id
+                   ORDER BY i.id DESC"""
+            )
+            return [dict(row) for row in rows]
+
+    def unnotified(self, waited: datetime, too_old: datetime) -> list[tuple[int, str]]:
+        """Return the (incident, kind of message) pairs that are due, oldest first.
+
+        Only open incidents are announced, and only announced ones get further messages. So
+        turning notifications on never sends old news.
+        """
+        with self._connect() as db:
+            rows = db.execute(
+                """WITH sent AS (SELECT incident_id FROM notifications WHERE kind = 'opened')
+                   SELECT id, 'opened' AS kind FROM incidents
+                   WHERE status = 'open' AND id NOT IN sent
+                     AND (id IN (SELECT incident_id FROM diagnoses) OR started_at < ?1)
+                   UNION ALL
+                   SELECT incident_id, 'repair' FROM responses
+                   WHERE state IN ('failed', 'refused') AND detail != ''
+                     AND at > ?2 AND incident_id IN sent
+                   UNION ALL
+                   SELECT incident_id, 'recovered' FROM recoveries
+                   WHERE verified_at > ?2 AND incident_id IN sent
+                   EXCEPT SELECT incident_id, kind FROM notifications
+                   ORDER BY 1, 2""",
+                (_utc(waited), _utc(too_old)),
+            )
+            order = ("opened", "repair", "recovered")
+            due = [(row["id"], row["kind"]) for row in rows]
+            return sorted(due, key=lambda item: (item[0], order.index(item[1])))
+
+    def add_notification(self, incident_id: int, kind: str) -> None:
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO notifications (incident_id, kind, sent_at) VALUES (?, ?, ?)",
+                (incident_id, kind, _utc(datetime.now(UTC))),
+            )
 
     def add_log(
         self, device: str, severity: int, app: str, message: str, received_at: datetime

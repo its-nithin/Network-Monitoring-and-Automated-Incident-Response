@@ -258,3 +258,24 @@ tests:
       - eval_time: 60s
         alertname: PacketLoss
         exp_alerts: []
+
+  - name: the monitoring watches itself, including the engine
+    interval: 5s
+    input_series:
+      - series: 'up{job="platform", device="alertmanager"}'
+        values: "1x3 0x20"
+      - series: 'up{job="engine", device="engine"}'
+        values: "1x3 0x20"
+      - series: 'up{job="platform", device="prometheus"}'
+        values: "1x23"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: MonitoringComponentDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: MonitoringComponentDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: platform, device: alertmanager }
+            exp_annotations: { summary: "Monitoring component alertmanager is down" }
+          - exp_labels: { severity: critical, job: engine, device: engine }
+            exp_annotations: { summary: "Monitoring component engine is down" }

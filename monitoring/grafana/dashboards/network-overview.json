@@ -12,6 +12,14 @@
   "tags": [
     "netmon"
   ],
+  "links": [
+    {
+      "type": "link",
+      "title": "Incidents",
+      "url": "/d/netmon-incidents",
+      "keepTime": false
+    }
+  ],
   "panels": [
     {
       "id": 1,

@@ -5,8 +5,9 @@
 name: netmon
 
 x-device: &device
-  build: ./lab/device
+  # Built by keygen only. If every device built it, each `up` would replace all devices.
   image: netmon-device:dev
+  pull_policy: never # it exists only on this computer
   restart: "no" # a device you break must stay broken
   init: true # cleans up after the traffic generator
   cap_drop: [ALL]
@@ -72,7 +73,8 @@ services:
   traffic-sink:
     <<: *service
     image: netmon-device:dev
-    depends_on: [edge-router] # which builds the image
+    pull_policy: never
+    depends_on: [keygen] # which builds the image
     entrypoint: [iperf, -s]
     networks: [data]
 
@@ -96,6 +98,7 @@ services:
   capture-analyzer:
     <<: *service
     image: netmon-capture:dev
+    pull_policy: never
     depends_on: [tap] # which builds the image
     command: [analyze]
     user: "10001:10001"
@@ -138,6 +141,7 @@ services:
     volumes:
       - ./monitoring/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
+    secrets: [engine_token] # to read the engine's metrics
     ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
     networks: [ops]
 
@@ -169,6 +173,8 @@ services:
       # dry-run only records what an automated repair would do. active does it.
       NETMON_RESPONSE_MODE: ${RESPONSE_MODE:-dry-run}
       NETMON_SSH_DIR: /ssh
+      # A Slack or Discord webhook. Notifications are off if this is empty.
+      NETMON_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
       # Diagnosis checks a device through these.
       NETMON_BLACKBOX_URL: http://blackbox-exporter:9115
       NETMON_SNMP_URL: http://snmp-exporter:9116

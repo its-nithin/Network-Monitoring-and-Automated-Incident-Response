@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .capture import Recorder
 from .checks import Checks, Diagnoser
+from .metrics import render
 from .models import AlertBatch
+from .notify import Notifier
 from .recovery import RecoveryChecker
 from .response import Responder, SshRunner
 from .store import IncidentStore
@@ -32,6 +34,7 @@ def create_app(
     recorder: Recorder | None = None,
     recovery: RecoveryChecker | None = None,
     responder: Responder | None = None,
+    notifier: Notifier | None = None,
 ) -> FastAPI:
     if not token:
         raise ValueError("The API token must not be empty")
@@ -51,7 +54,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        services = [s for s in (syslog, recorder, responder, diagnoser, recovery) if s]
+        parts = (syslog, recorder, responder, diagnoser, recovery, notifier)
+        services = [part for part in parts if part]
         for service in services:
             service.start()
         yield
@@ -63,7 +67,15 @@ def create_app(
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
-        return {"status": "ok", "responses": responder.mode if responder else "off"}
+        return {
+            "status": "ok",
+            "responses": responder.mode if responder else "off",
+            "notifications": "on" if notifier else "off",
+        }
+
+    @app.get("/metrics", dependencies=[Depends(require_token)])
+    def metrics() -> PlainTextResponse:
+        return PlainTextResponse(render(store), media_type="text/plain; version=0.0.4")
 
     @api.post("/alerts", status_code=status.HTTP_204_NO_CONTENT)
     def receive_alerts(batch: AlertBatch) -> None:
@@ -128,4 +140,6 @@ def create_app_from_env() -> FastAPI:
 
     diagnoser = Diagnoser(store, checks, devices, done=diagnosed)
     recovery = RecoveryChecker(store, checks, devices)
-    return create_app(store, token, syslog, diagnoser, recorder, recovery, responder)
+    webhook = os.environ.get("NETMON_WEBHOOK_URL", "").strip()
+    notifier = Notifier(store, webhook) if webhook else None
+    return create_app(store, token, syslog, diagnoser, recorder, recovery, responder, notifier)

@@ -98,6 +98,16 @@
         "kind": "test",
         "isDefault": true
       }
+    },
+    {
+      "label": "Lab: scan images",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "scan"
+      ],
+      "problemMatcher": []
     }
   ],
   "inputs": [
