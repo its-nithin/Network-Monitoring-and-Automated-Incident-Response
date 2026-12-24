@@ -69,7 +69,7 @@ A device has one fault at a time. A new fault replaces the old one, except that 
 | `check` | Validate all config, test the alert rules, run the engine tests, and lint the Python code |
 | `down` | Stop the lab. Add `--wipe` to delete stored data too |
 
-Prometheus picks up edited alert rules within 30 seconds. For any other config change, run `docker compose restart <service>`.
+Edited alert rules and dashboards are picked up within 30 seconds. For any other config change, run `docker compose restart <service>`.
 
 Run `down` when you finish. After a Docker restart the monitoring services come back on their own but the devices do not, so they show as down until you run `up`.
 

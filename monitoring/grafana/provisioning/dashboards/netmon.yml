@@ -3,5 +3,6 @@ providers:
   - name: netmon
     folder: Network Monitoring
     type: file
+    updateIntervalSeconds: 15 # poll, because change events do not cross from Windows
     options:
       path: /var/lib/grafana/dashboards
