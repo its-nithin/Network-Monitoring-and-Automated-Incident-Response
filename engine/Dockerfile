@@ -1,0 +1,17 @@
+FROM ghcr.io/astral-sh/uv:0.11.3 AS uv
+
+FROM python:3.13.13-slim-trixie AS build
+COPY --from=uv /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+COPY src ./src
+RUN uv sync --locked --no-dev --no-editable
+
+FROM python:3.13.13-slim-trixie
+RUN useradd --system --uid 10001 netmon && install -d -o netmon /data
+COPY --from=build /app/.venv /app/.venv
+USER netmon
+EXPOSE 8000
+CMD ["/app/.venv/bin/uvicorn", "--factory", "netmon_engine.app:create_app_from_env", "--host", "0.0.0.0", "--port", "8000"]

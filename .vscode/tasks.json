@@ -1,0 +1,108 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Lab: up",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "up"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Lab: status",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "status"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Lab: down",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "down"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Lab: break device",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "break",
+        "${input:device}",
+        "--fault",
+        "${input:fault}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Lab: restore device",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "restore",
+        "${input:device}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Lab: smoke test",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "smoke"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Lab: check",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "check"
+      ],
+      "problemMatcher": [],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "device",
+      "type": "pickString",
+      "description": "Which device?",
+      "options": [
+        "edge-router",
+        "core-switch",
+        "web-server"
+      ]
+    },
+    {
+      "id": "fault",
+      "type": "pickString",
+      "description": "Which fault?",
+      "options": [
+        "device",
+        "link",
+        "latency",
+        "loss",
+        "congestion"
+      ],
+      "default": "device"
+    }
+  ]
+}

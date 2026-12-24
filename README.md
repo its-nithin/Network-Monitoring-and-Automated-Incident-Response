@@ -1,0 +1,87 @@
+# Network Monitoring & Automated Incident Response
+
+A network monitoring lab that detects failures, works out what kind of failure it is, and tracks each one as an incident until the network recovers.
+
+It runs entirely in Docker: three simulated devices, Prometheus, Alertmanager, Grafana, and a Python incident engine.
+
+**Status:** phases 1 and 2 of 7 are done. See the [roadmap](docs/ROADMAP.md) for what is built and what is not.
+
+## Requirements
+
+- Docker Desktop, running (tested with Docker 29.8 and Compose 5.5)
+- Python 3.13 or newer
+- [uv](https://docs.astral.sh/uv/), for the engine's tests
+
+## Quick start
+
+```powershell
+python scripts/lab.py up
+```
+
+The first run creates `.env` with random passwords, builds the images, and waits until every device is healthy.
+
+| Service | Address | Sign-in |
+|---|---|---|
+| Grafana | http://localhost:3001 | `admin`, with `GRAFANA_ADMIN_PASSWORD` from `.env` |
+| Prometheus | http://localhost:9090 | none |
+| Alertmanager | http://localhost:9093 | none |
+| Incident API | http://localhost:8000/docs | `ENGINE_TOKEN` from `.env` |
+
+If a port is taken, change it in `.env` and run `up` again.
+
+## Break something
+
+```powershell
+python scripts/lab.py break web-server --fault latency
+```
+
+Watch Grafana. After about 45 seconds, see the incident:
+
+```powershell
+python scripts/lab.py status
+```
+
+Then repair it:
+
+```powershell
+python scripts/lab.py restore web-server
+```
+
+| Fault | What it does | Alert |
+|---|---|---|
+| `device` (default) | Stops the device | `DeviceDown` |
+| `link` | Cuts its data link | `DataLinkDown` |
+| `latency` | Delays every reply by 200 ms | `HighLatency` |
+| `loss` | Drops 30% of its packets | `PacketLoss` |
+| `congestion` | Fills its 10 Mbit/s link with traffic | `LinkSaturated` |
+
+A device has one fault at a time. A new fault replaces the old one, except that a stopped device must be restored first.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `up` | Build and start the lab, then wait until it is healthy |
+| `status` | Show each device's health, round trip, loss and link load, plus open incidents |
+| `break <device> --fault <fault>` | Inject one of the faults above |
+| `restore <device>` | Undo any fault |
+| `smoke` | Inject every fault, and check that each raises only its own alert and recovers |
+| `check` | Validate all config, test the alert rules, run the engine tests, and lint the Python code |
+| `down` | Stop the lab. Add `--wipe` to delete stored data too |
+
+Prometheus picks up edited alert rules within 30 seconds. For any other config change, run `docker compose restart <service>`.
+
+Run `down` when you finish. After a Docker restart the monitoring services come back on their own but the devices do not, so they show as down until you run `up`.
+
+In VS Code, the same commands are under **Terminal > Run Task**.
+
+## Layout
+
+```
+compose.yaml          every service, and the three networks
+lab/device/           the simulated network device
+monitoring/           Prometheus, Alertmanager, Grafana and exporter config
+engine/               the Python incident engine and its tests
+scripts/lab.py        controls the lab
+docs/                 architecture and roadmap
+```

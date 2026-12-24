@@ -1,0 +1,10 @@
+{
+  "files.eol": "\n",
+  "python.defaultInterpreterPath": "${workspaceFolder}/engine/.venv/Scripts/python.exe",
+  "python.testing.pytestEnabled": true,
+  "python.testing.cwd": "${workspaceFolder}/engine",
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true
+  }
+}

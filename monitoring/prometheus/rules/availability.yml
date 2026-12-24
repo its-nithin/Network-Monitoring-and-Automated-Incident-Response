@@ -1,0 +1,40 @@
+# Ping runs over the data network and SNMP over the management network.
+# Comparing the two separates a dead device from a dead link. The first three
+# alerts are mutually exclusive for a device.
+# Ping counts as failed after 10 seconds without a single reply, so packet loss alone
+# is not mistaken for an outage.
+# `for` values are short for lab demos. Use 1m or more on a real network.
+groups:
+  - name: availability
+    rules:
+      - alert: DeviceDown
+        expr: device:ping_up:max10s == 0 and on(device) up{job="snmp"} == 0
+        for: 5s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.device }} is down (no ping, no SNMP)"
+
+      - alert: DataLinkDown
+        expr: device:ping_up:max10s == 0 and on(device) up{job="snmp"} == 1
+        for: 5s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.device }} is running but its data link is down"
+
+      - alert: SnmpUnavailable
+        expr: up{job="snmp"} == 0 and on(device) device:ping_up:max10s == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} answers ping but not SNMP"
+
+      - alert: MonitoringComponentDown
+        expr: up{job="platform"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Monitoring component {{ $labels.device }} is down"

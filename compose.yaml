@@ -1,0 +1,145 @@
+# Three networks keep the traffic apart:
+#   mgmt - SNMP between the exporter and the devices (no internet access)
+#   data - the "production" network that faults are injected into (no internet access)
+#   ops  - the monitoring stack itself; the devices cannot reach it
+name: netmon
+
+x-device: &device
+  build: ./lab/device
+  image: netmon-device:dev
+  restart: "no" # a device you break must stay broken
+  init: true # cleans up after the traffic generator
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN, NET_BIND_SERVICE] # NET_ADMIN is for faults on the link
+  security_opt: ["no-new-privileges:true"]
+  networks:
+    mgmt: { interface_name: mgmt0 }
+    data: { interface_name: data0 }
+
+x-snmp-env: &snmp-env
+  SNMP_AUTH_PASSWORD: ${SNMP_AUTH_PASSWORD:?run python scripts/lab.py up}
+  SNMP_PRIV_PASSWORD: ${SNMP_PRIV_PASSWORD:?run python scripts/lab.py up}
+
+x-device-settings: &device-settings
+  <<: *snmp-env
+  LINK_CAPACITY_MBIT: 10
+
+x-service: &service
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  edge-router:
+    <<: *device
+    hostname: edge-router
+    environment: { <<: *device-settings, DEVICE_ROLE: router }
+
+  core-switch:
+    <<: *device
+    hostname: core-switch
+    environment: { <<: *device-settings, DEVICE_ROLE: switch }
+
+  web-server:
+    <<: *device
+    hostname: web-server
+    environment: { <<: *device-settings, DEVICE_ROLE: server }
+
+  # Receives the traffic of the congestion fault. It is not monitored, so a congested
+  # device is the only one that raises an alert.
+  traffic-sink:
+    <<: *service
+    image: netmon-device:dev
+    depends_on: [edge-router] # which builds the image
+    entrypoint: [iperf, -s]
+    networks: [data]
+
+  snmp-exporter:
+    <<: *service
+    image: prom/snmp-exporter:v0.31.0
+    command:
+      - --config.file=/etc/snmp_exporter/snmp.yml
+      - --config.file=/etc/netmon/auth.yml
+      - --config.expand-environment-variables
+    environment: *snmp-env
+    volumes: ["./monitoring/snmp/auth.yml:/etc/netmon/auth.yml:ro"]
+    networks: [ops, mgmt]
+
+  blackbox-exporter:
+    <<: *service
+    image: prom/blackbox-exporter:v0.30.0
+    command: ["--config.file=/etc/netmon/blackbox.yml"]
+    volumes: ["./monitoring/blackbox/blackbox.yml:/etc/netmon/blackbox.yml:ro"]
+    networks: [ops, data]
+
+  prometheus:
+    <<: *service
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --config.auto-reload # picks up edited rules within 30 seconds
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    networks: [ops]
+
+  alertmanager:
+    <<: *service
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./monitoring/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    secrets: [engine_token]
+    ports: ["127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"]
+    networks: [ops]
+
+  engine:
+    <<: *service
+    build: ./engine
+    image: netmon-engine:dev
+    environment:
+      NETMON_TOKEN_FILE: /run/secrets/engine_token
+      NETMON_DB_PATH: /data/incidents.db
+    volumes: ["engine-data:/data"]
+    secrets: [engine_token]
+    ports: ["127.0.0.1:${ENGINE_PORT:-8000}:8000"]
+    networks: [ops]
+
+  grafana:
+    <<: *service
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/network-overview.json
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    secrets: [grafana_admin_password]
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3001}:3000"]
+    networks: [ops]
+
+networks:
+  mgmt: { internal: true }
+  data: { internal: true }
+  ops: {}
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  engine-data:
+
+secrets:
+  engine_token: { environment: ENGINE_TOKEN }
+  grafana_admin_password: { environment: GRAFANA_ADMIN_PASSWORD }

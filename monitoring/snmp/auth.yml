@@ -1,0 +1,11 @@
+# Loaded next to the exporter's built-in snmp.yml, which supplies the if_mib module.
+# Passwords are expanded from the container's environment at startup.
+auths:
+  netmon_v3:
+    version: 3
+    security_level: authPriv
+    username: netmon
+    auth_protocol: SHA256
+    password: ${SNMP_AUTH_PASSWORD}
+    priv_protocol: AES
+    priv_password: ${SNMP_PRIV_PASSWORD}

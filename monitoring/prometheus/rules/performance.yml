@@ -1,0 +1,34 @@
+# Performance alerts for devices that are still reachable.
+# Saturation causes delay and loss, so it takes priority over both alerts.
+groups:
+  - name: performance
+    rules:
+      - alert: LinkSaturated
+        expr: device:link_utilization:ratio30s > 0.8
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} data link is saturated ({{ $labels.direction }}bound traffic above 80%)"
+
+      - alert: HighLatency
+        expr: >-
+          device:ping_rtt:seconds30s > 0.1
+          unless on(device) device:link_utilization:ratio30s > 0.8
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} is slow to respond (round trip above 100 ms)"
+
+      # `for` must be longer than the 30s loss window. After an outage the window still
+      # holds failed pings, and they have to age out before this can fire.
+      - alert: PacketLoss
+        expr: >-
+          (device:ping_loss:ratio30s > 0.05 and on(device) device:ping_up:max10s == 1)
+          unless on(device) device:link_utilization:ratio30s > 0.8
+        for: 35s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} is losing packets (more than 5% of pings)"

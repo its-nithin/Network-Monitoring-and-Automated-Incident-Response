@@ -1,0 +1,6 @@
+modules:
+  icmp:
+    prober: icmp
+    timeout: 2s # Prometheus shortens this to 0.5s, because it scrapes every second
+    icmp:
+      preferred_ip_protocol: ip4

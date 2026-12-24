@@ -1,0 +1,32 @@
+# The per-device numbers that the alerts and the dashboard share.
+groups:
+  - name: measurements
+    rules:
+      # 1 if any ping in the last 10 seconds was answered.
+      - record: device:ping_up:max10s
+        expr: max_over_time(probe_success{job="ping"}[10s])
+
+      - record: device:ping_loss:ratio30s
+        expr: 1 - avg_over_time(probe_success{job="ping"}[30s])
+
+      # A lost ping reports a round trip of 0, so divide by the share that succeeded.
+      # With no successful ping this is 0/0 = NaN, which never fires an alert.
+      - record: device:ping_rtt:seconds30s
+        expr: >-
+          avg_over_time(probe_icmp_duration_seconds{job="ping", phase="rtt"}[30s])
+          / ignoring(phase) avg_over_time(probe_success{job="ping"}[30s])
+
+      # ifHighSpeed is the link's capacity in Mbit/s, as reported by the device.
+      # Aggregating drops ifIndex, which can change when a device restarts.
+      - record: device:link_utilization:ratio30s
+        labels: { direction: in }
+        expr: >-
+          max by (device, role) (
+            rate(ifHCInOctets{ifName="data0"}[30s]) * 8 / (ifHighSpeed{ifName="data0"} * 1e6)
+          )
+      - record: device:link_utilization:ratio30s
+        labels: { direction: out }
+        expr: >-
+          max by (device, role) (
+            rate(ifHCOutOctets{ifName="data0"}[30s]) * 8 / (ifHighSpeed{ifName="data0"} * 1e6)
+          )

@@ -1,0 +1,63 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # Is the device answering ping on the data network? One ping a second gives enough
+  # samples to measure packet loss.
+  - job_name: ping
+    scrape_interval: 1s
+    scrape_timeout: 1s
+    metrics_path: /probe
+    params:
+      module: [icmp]
+    file_sd_configs: &devices
+      - files: ["targets/devices.yml"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        target_label: device
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # Interface counters over SNMPv3 on the management network.
+  - job_name: snmp
+    # A hung device must fail SNMP well before DataLinkDown's 15s hold expires.
+    scrape_timeout: 4s
+    metrics_path: /snmp
+    params:
+      module: [if_mib]
+      auth: [netmon_v3]
+    file_sd_configs: *devices
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        target_label: device
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: __address__
+        replacement: snmp-exporter:9116
+
+  # The monitoring stack watches itself, so a dead exporter is not silent.
+  - job_name: platform
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels: { device: prometheus }
+      - targets: ["alertmanager:9093"]
+        labels: { device: alertmanager }
+      - targets: ["snmp-exporter:9116"]
+        labels: { device: snmp-exporter }
+      - targets: ["blackbox-exporter:9115"]
+        labels: { device: blackbox-exporter }

@@ -1,0 +1,260 @@
+rule_files:
+  - ../rules/measurements.yml
+  - ../rules/availability.yml
+  - ../rules/performance.yml
+evaluation_interval: 5s
+
+# Each check lists every alert, so a test also proves that no other alert fires.
+tests:
+  - name: dead device
+    interval: 1s
+    input_series:
+      - series: 'probe_success{job="ping", device="r1"}'
+        values: "1x9 0x109"
+      - series: 'up{job="snmp", device="r1"}'
+        values: "1x9 0x109"
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: PacketLoss
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: DeviceDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: ping, device: r1 }
+            exp_annotations: { summary: "r1 is down (no ping, no SNMP)" }
+      - eval_time: 60s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: PacketLoss
+        exp_alerts: []
+
+  - name: hung device, where SNMP takes longer than ping to fail
+    interval: 1s
+    input_series:
+      - series: 'probe_success{job="ping", device="r1"}'
+        values: "1x9 0x109"
+      - series: 'up{job="snmp", device="r1"}'
+        values: "1x22 0x96"
+    alert_rule_test:
+      - eval_time: 20s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 20s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 20s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 20s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 20s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 20s
+        alertname: PacketLoss
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: PacketLoss
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: DeviceDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: ping, device: r1 }
+            exp_annotations: { summary: "r1 is down (no ping, no SNMP)" }
+      - eval_time: 30s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: PacketLoss
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: DeviceDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: ping, device: r1 }
+            exp_annotations: { summary: "r1 is down (no ping, no SNMP)" }
+      - eval_time: 60s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: PacketLoss
+        exp_alerts: []
+
+  - name: cut data link
+    interval: 1s
+    input_series:
+      - series: 'probe_success{job="ping", device="r1"}'
+        values: "1x9 0x109"
+      - series: 'up{job="snmp", device="r1"}'
+        values: "1x119"
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: PacketLoss
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: DataLinkDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: ping, device: r1 }
+            exp_annotations: { summary: "r1 is running but its data link is down" }
+      - eval_time: 60s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: PacketLoss
+        exp_alerts: []
+
+  - name: silent SNMP agent
+    interval: 1s
+    input_series:
+      - series: 'probe_success{job="ping", device="r1"}'
+        values: "1x119"
+      - series: 'up{job="snmp", device="r1"}'
+        values: "1x9 0x109"
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: SnmpUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: snmp, device: r1 }
+            exp_annotations: { summary: "r1 answers ping but not SNMP" }
+      - eval_time: 60s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: PacketLoss
+        exp_alerts: []
+
+  - name: one missed ping
+    interval: 1s
+    input_series:
+      - series: 'probe_success{job="ping", device="r1"}'
+        values: "1x19 0x0 1x98"
+      - series: 'up{job="snmp", device="r1"}'
+        values: "1x119"
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 25s
+        alertname: PacketLoss
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: DeviceDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: DataLinkDown
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: SnmpUnavailable
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: LinkSaturated
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 60s
+        alertname: PacketLoss
+        exp_alerts: []
