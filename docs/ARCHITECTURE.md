@@ -18,7 +18,8 @@
 4. Alertmanager groups alerts by device and posts them to the engine.
 5. The engine opens one incident per failure and closes it when the alert clears.
 6. The engine then checks the device again itself, and works out the probable cause.
-7. Devices also send their own logs to the engine, which shows them in the incident's timeline.
+7. It also saves the packets from around the failure, and says what they show.
+8. Devices also send their own logs to the engine, which shows them in the incident's timeline.
 
 ## Telling failures apart
 
@@ -82,6 +83,32 @@ Design rules:
 - **No shell and no credentials.** The checks are HTTP requests to the exporters. The engine runs no commands and does not know the SNMP passwords.
 - **Inventory devices only.** The name in an alert is never probed unless it is in the inventory.
 
+## Packet capture
+
+The diagnosis says what the checks measured. The packets show what happened on the network, including the start of the failure.
+
+```
+ data network ──> tap ──> ring (last 2 minutes) ──> capture-analyzer ──> engine
+                                                     tshark, no network   findings + .pcapng
+```
+
+- **Always recording.** An alert fires 20 to 60 seconds after the failure, so a capture that starts with the alert would miss the beginning. The tap records all the time into a ring of small files and overwrites the oldest.
+- **What an incident gets.** The affected device's packets, from one minute before the alert until the diagnosis is done. If the device's previous incident ended within that minute, the capture starts there, so one failure is never mistaken for another.
+- **What the engine reports.** Unanswered pings and when they started, reply times, when the device was last heard, unanswered ARP requests, the busiest TCP flow and its retransmissions.
+- **What it can locate.** The tap sits on the virtual switch, between the monitoring and the device. If a ping passes the tap and no reply comes back, it was lost at the device or on its link.
+- **No false silence.** If the tap is not recording, the incident says so. If the recording began late, for example after a restart, it says that too.
+- **Separate from the diagnosis.** The packets do not decide the cause, and a failed capture does not affect the incident.
+
+Packets are untrusted input, and programs that parse them have had many security bugs. The work is therefore split:
+
+| Part | Can | Cannot |
+|---|---|---|
+| `tap` | capture packets | listen on a port, take input, or write anywhere except the ring |
+| `capture-analyzer` | read the ring, run `tshark` with only the protocols it needs | reach any network, use any privilege, or see the engine's token and database |
+| `engine` | read `tshark`'s text output, serve the file to holders of the token | parse packets or capture them |
+
+Captures can hold sensitive data. They keep only the first 128 bytes of each packet, the API needs the token to download them, and the engine deletes the oldest when there are more than 50 or they exceed 200 MB.
+
 ## Device logs
 
 Alerts say what the monitoring sees from outside. Syslog adds what the device says itself.
@@ -127,7 +154,8 @@ The engine's own log counts the messages it dropped, once a minute.
 - **The incident API needs a token.** The engine is on the management network to receive syslog, so devices can reach its API too. Without the token they can see only the API's documentation and health check.
 - **Ports are published on 127.0.0.1 only.** Prometheus and Alertmanager have no sign-in, so they must stay local. Exposing them needs a reverse proxy with authentication.
 - **The engine cannot control Docker.** Access to the Docker socket amounts to root on the host. Faults are injected from the host by `lab.py`.
-- **Containers drop all Linux capabilities.** Devices get back two: one to bind port 161 and one to change their own links.
+- **Containers drop all Linux capabilities.** Devices get back two: one to bind port 161 and one to change their own links. The packet tap gets back one, to capture.
+- **The packet tap runs in Docker's host network.** It has to, to see the virtual switch. An attacker who took it over could also capture the traffic of other containers on the machine, which is why it takes no input. Do not run the lab next to containers with sensitive traffic.
 
 ## Design choices
 
@@ -146,6 +174,10 @@ The engine's own log counts the messages it dropped, once a minute.
 - A diagnosis is made once, when the incident opens. It is not updated if the situation changes.
 - The rules name one cause. If a device has two problems at once, the evidence shows both, but the first matching rule wins.
 - With 30 pings, loss close to the 5% alert level can look healthy, and the diagnosis then says "inconclusive".
+- Only the data network is captured. For an SNMP problem the packets show a healthy device, because SNMP uses the management network.
+- The ring holds two minutes, or less if traffic is heavy. A capture says which period it covers.
+- After an engine restart, the address of a device that is stopped at that moment is not known, so its incident gets no capture.
+- Docker Desktop's virtual machine can have a slow clock that is corrected in jumps. On the test machine it jumped about 2 seconds every half minute, so times in timelines and captures can be off by that much.
 - The checks measure from one place, so they can blame the path but not name the faulty hop.
 - Syslog over UDP is not encrypted, and messages can be lost, for example while the engine restarts. The sender's address can be forged by anything that controls the management network. Real networks that need more use syslog over TLS.
 - A heavy flood can overflow the system's network buffer before the engine reads it. Those losses are not counted, and can include other devices' messages. In tests, another device's 20 messages all arrived during floods of about 2,000 and 10,000 messages a second, and 15 of 20 during about 170,000 a second.

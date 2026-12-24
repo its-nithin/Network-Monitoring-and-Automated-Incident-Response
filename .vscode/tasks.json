@@ -32,6 +32,16 @@
       "problemMatcher": []
     },
     {
+      "label": "Lab: save latest packet capture",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "scripts/lab.py",
+        "capture"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "Lab: down",
       "type": "process",
       "command": "python",

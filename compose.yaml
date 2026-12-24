@@ -54,6 +54,39 @@ services:
     entrypoint: [iperf, -s]
     networks: [data]
 
+  # Records the data network, like a monitoring port on a switch. To see the virtual
+  # switch it has to run in Docker's host network, where it could also see other traffic.
+  # So it can do nothing except capture: it listens on no port and takes no input.
+  tap:
+    <<: *service
+    build: ./capture
+    image: netmon-capture:dev
+    command: [tap]
+    network_mode: host
+    cap_add: [NET_RAW]
+    read_only: true
+    environment:
+      TAP_INTERFACE: &tap-interface netmon-data
+    volumes: ["ring:/ring"]
+
+  # Dissects the recorded packets. tshark has to parse whatever was on the network, so it
+  # gets no network, no privileges and no secrets. It exchanges files with the engine.
+  capture-analyzer:
+    <<: *service
+    image: netmon-capture:dev
+    depends_on: [tap] # which builds the image
+    command: [analyze]
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    mem_limit: 768m # includes /tmp
+    pids_limit: 64
+    init: true
+    volumes:
+      - ring:/ring:ro
+      - captures:/captures
+
   snmp-exporter:
     <<: *service
     image: prom/snmp-exporter:v0.31.0
@@ -108,12 +141,14 @@ services:
       NETMON_DB_PATH: /data/incidents.db
       NETMON_INVENTORY: /etc/netmon/devices.json
       NETMON_SYSLOG_PORT: 5514 # UDP, reachable from the devices but not from the host
+      NETMON_CAPTURE_DIR: /captures
       # Diagnosis checks a device through these.
       NETMON_BLACKBOX_URL: http://blackbox-exporter:9115
       NETMON_SNMP_URL: http://snmp-exporter:9116
       NETMON_PROMETHEUS_URL: http://prometheus:9090
     volumes:
       - engine-data:/data
+      - captures:/captures
       - ./monitoring/prometheus/targets/devices.json:/etc/netmon/devices.json:ro
     secrets: [engine_token]
     ports: ["127.0.0.1:${ENGINE_PORT:-8000}:8000"]
@@ -139,7 +174,10 @@ services:
 
 networks:
   mgmt: { internal: true }
-  data: { internal: true }
+  data:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: *tap-interface
   ops: {}
 
 volumes:
@@ -147,6 +185,8 @@ volumes:
   alertmanager-data:
   grafana-data:
   engine-data:
+  ring:
+  captures:
 
 secrets:
   engine_token: { environment: ENGINE_TOKEN }

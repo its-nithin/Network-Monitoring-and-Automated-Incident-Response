@@ -10,7 +10,7 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.13.13-slim-trixie
-RUN useradd --system --uid 10001 netmon && install -d -o netmon /data
+RUN useradd --system --uid 10001 netmon && install -d -o netmon /data /captures
 COPY --from=build /app/.venv /app/.venv
 USER netmon
 EXPOSE 8000 5514/udp

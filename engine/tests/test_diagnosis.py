@@ -252,7 +252,8 @@ def test_restart_diagnoses_what_was_missed(store, checks):
 
 
 def test_failed_diagnosis_does_not_stop_the_next_one(store, checks, monkeypatch, caplog):
-    diagnoser = Diagnoser(store, checks, ["edge-router", "web-server"])
+    done = []
+    diagnoser = Diagnoser(store, checks, ["edge-router", "web-server"], done.append)
     original = Checks.run
 
     def run_or_crash(self, device, started_at):
@@ -261,12 +262,14 @@ def test_failed_diagnosis_does_not_stop_the_next_one(store, checks, monkeypatch,
         return original(self, device, started_at)
 
     monkeypatch.setattr(Checks, "run", run_or_crash)
-    diagnoser.submit(open_incident(store))
+    first = open_incident(store)
+    diagnoser.submit(first)
     second = open_incident(store, "web-server")
     diagnoser.submit(second)
     assert wait_for_diagnosis(store, second)
     diagnoser.stop()
     assert "Failed to diagnose incident" in caplog.text
+    assert sorted(done) == [first, second]  # the packets are captured either way
 
 
 def test_slow_diagnosis_does_not_delay_alerts(store, checks, monkeypatch):

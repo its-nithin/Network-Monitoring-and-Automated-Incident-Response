@@ -1,6 +1,6 @@
 """HTTP API: receives alerts from Alertmanager and serves incidents.
 
-The syslog server and the diagnosis workers start and stop with it.
+The syslog server and the background workers start and stop with it.
 """
 
 import json
@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from .capture import Recorder
 from .checks import Checks, Diagnoser
 from .models import AlertBatch
 from .store import IncidentStore
@@ -25,6 +27,7 @@ def create_app(
     token: str,
     syslog: SyslogServer | None = None,
     diagnoser: Diagnoser | None = None,
+    recorder: Recorder | None = None,
 ) -> FastAPI:
     if not token:
         raise ValueError("The API token must not be empty")
@@ -44,11 +47,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        services = [service for service in (syslog, diagnoser) if service]
+        services = [service for service in (syslog, recorder, diagnoser) if service]
         for service in services:
             service.start()
         yield
-        for service in services:
+        for service in reversed(services):
             service.stop()
 
     app = FastAPI(title="Netmon incident engine", lifespan=lifespan)
@@ -79,6 +82,13 @@ def create_app(
             raise HTTPException(404, "Incident not found")
         return incident
 
+    @api.get("/incidents/{incident_id}/capture")
+    def download_capture(incident_id: int) -> FileResponse:
+        path = recorder.file(incident_id) if recorder else None
+        if path is None:
+            raise HTTPException(404, "No capture is stored for this incident")
+        return FileResponse(path, filename=f"incident-{incident_id}.pcapng")
+
     app.include_router(api)
     return app
 
@@ -97,4 +107,6 @@ def create_app_from_env() -> FastAPI:
         snmp_url=os.environ["NETMON_SNMP_URL"],
         prometheus_url=os.environ["NETMON_PROMETHEUS_URL"],
     )
-    return create_app(store, token, syslog, Diagnoser(store, checks, devices))
+    recorder = Recorder(store, Path(os.environ["NETMON_CAPTURE_DIR"]), checks.blackbox_url, devices)
+    diagnoser = Diagnoser(store, checks, devices, done=recorder.submit)
+    return create_app(store, token, syslog, diagnoser, recorder)

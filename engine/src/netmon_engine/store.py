@@ -1,4 +1,4 @@
-"""SQLite storage for incidents, their timelines, diagnoses and device logs."""
+"""SQLite storage for incidents, their timelines, diagnoses, captures and device logs."""
 
 import json
 import sqlite3
@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS diagnoses (
     summary     TEXT NOT NULL,
     action      TEXT NOT NULL,
     evidence    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS captures (
+    incident_id INTEGER PRIMARY KEY REFERENCES incidents (id),
+    at          TEXT NOT NULL,
+    packets     INTEGER, -- NULL if the capture failed; findings then says why
+    findings    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS logs (
     id          INTEGER PRIMARY KEY,
@@ -154,6 +160,35 @@ class IncidentStore:
                 ),
             )
 
+    def uncaptured(self) -> list[int]:
+        """Return the open incidents that were diagnosed but have no packet capture yet."""
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT id FROM incidents WHERE status = 'open'
+                   AND id IN (SELECT incident_id FROM diagnoses)
+                   AND id NOT IN (SELECT incident_id FROM captures)"""
+            )
+            return [row["id"] for row in rows]
+
+    def previous_end(self, incident_id: int) -> str | None:
+        """Return when the device's last incident before this one was over, if there was one."""
+        with self._connect() as db:
+            return db.execute(
+                """SELECT max(earlier.resolved_at) FROM incidents AS this
+                   JOIN incidents AS earlier ON earlier.device = this.device
+                   WHERE this.id = ? AND earlier.id != this.id
+                     AND earlier.resolved_at <= this.started_at""",
+                (incident_id,),
+            ).fetchone()[0]
+
+    def add_capture(self, incident_id: int, packets: int | None, findings: list[str]) -> None:
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO captures (incident_id, at, packets, findings)
+                   VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                (incident_id, _utc(datetime.now(UTC)), packets, json.dumps(findings)),
+            )
+
     def add_log(
         self, device: str, severity: int, app: str, message: str, received_at: datetime
     ) -> None:
@@ -181,7 +216,7 @@ class IncidentStore:
             return [dict(row) for row in rows]
 
     def get(self, incident_id: int) -> dict | None:
-        """Return an incident with its diagnosis and timeline, including device logs."""
+        """Return an incident with its diagnosis, capture findings and timeline."""
         with self._connect() as db:
             row = db.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
             if row is None:
@@ -228,8 +263,24 @@ class IncidentStore:
                         "severity": None,
                     }
                 )
+            found = db.execute(
+                "SELECT at, packets, findings FROM captures WHERE incident_id = ?", (incident_id,)
+            ).fetchone()
+            capture = {**found, "findings": json.loads(found["findings"])} if found else None
+            if capture:
+                saved = capture["packets"] is not None
+                events.append(
+                    {
+                        "at": capture["at"],
+                        "kind": "captured" if saved else "no capture",
+                        "message": f"Saved {capture['packets']} packets"
+                        if saved
+                        else capture["findings"][0],
+                        "severity": None,
+                    }
+                )
             events.sort(key=lambda event: event["at"])
-            return {**dict(row), "diagnosis": diagnosis, "events": events}
+            return {**dict(row), "diagnosis": diagnosis, "capture": capture, "events": events}
 
     @staticmethod
     def _add_event(db: sqlite3.Connection, incident_id: int, kind: str, message: str) -> None:

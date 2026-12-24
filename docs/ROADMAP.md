@@ -15,7 +15,7 @@ Each phase ends in something you can demo. Do them in order, because later phase
 | Automated alerts for performance anomalies | 2 | done, with fixed thresholds |
 | Syslog integration | 3 | done |
 | Diagnostic workflows and root cause | 4 | done, with written rules |
-| Wireshark traffic analysis | 5 | not started |
+| Wireshark traffic analysis | 5 | done, automated with `tshark` |
 | Validate recovery through simulated failures | 6 | basic version in `lab.py smoke` |
 
 ## Phase 1: Working skeleton (done)
@@ -50,13 +50,14 @@ One path working end to end: a device fails, an alert fires, an incident opens, 
 
 **Done when:** every fault gets the right cause. Unit tests cover each rule, and `lab.py smoke` checks all six faults.
 
-## Phase 5: Packet capture and Wireshark
+## Phase 5: Packet capture and Wireshark (done)
 
-- Capture a short, size-limited trace on the data network when an incident opens.
-- Analyze it with `tshark`: retransmissions, unanswered pings, top talkers.
-- Save the `.pcapng` file with the incident so it opens in Wireshark. Delete old captures automatically, because they can hold sensitive data.
+- A tap records the data network all the time into a two-minute ring, so a capture includes the start of the failure.
+- When an incident opens, `tshark` analyzes the device's packets: unanswered pings, reply times, unanswered ARP requests, busiest flow and retransmissions.
+- The `.pcapng` file is saved with the incident and opens in Wireshark. Old captures are deleted automatically.
+- `tshark` runs in a container without network access, privileges or secrets.
 
-**Done when:** a packet loss incident links to a capture that shows the loss.
+**Done when:** a packet loss incident links to a capture that shows the loss. `lab.py smoke` checks this, and what the packets show for the other five faults.
 
 ## Phase 6: Recovery validation and scenarios
 

@@ -2,7 +2,8 @@
 
 python scripts/lab.py up                     start everything
 python scripts/lab.py status                 show devices and open incidents
-python scripts/lab.py show                   show the latest incident's timeline (or: show 12)
+python scripts/lab.py show                   show the latest incident (or: show 12)
+python scripts/lab.py capture                save its packet capture for Wireshark (or: capture 12)
 python scripts/lab.py break edge-router      stop a device
 python scripts/lab.py break edge-router --fault latency   or link, loss, congestion, snmp
 python scripts/lab.py restore edge-router    undo any fault
@@ -13,6 +14,7 @@ python scripts/lab.py check                  run every static check and unit tes
 import argparse
 import json
 import math
+import re
 import secrets
 import subprocess
 import sys
@@ -30,6 +32,7 @@ INVENTORY = json.loads(
     (ROOT / "monitoring/prometheus/targets/devices.json").read_text(encoding="utf-8")
 )
 DEVICES = [device for group in INVENTORY for device in group["targets"]]
+CAPTURES = ROOT / "captures"
 # Each fault, the one alert it must raise, and the cause the engine must find.
 FAULTS = {
     "device": ("DeviceDown", "device_unreachable"),
@@ -38,6 +41,17 @@ FAULTS = {
     "loss": ("PacketLoss", "packet_loss"),
     "congestion": ("LinkSaturated", "link_saturated"),
     "snmp": ("SnmpUnavailable", "snmp_unavailable"),
+}
+# What the packets must show for each fault.
+IN_PACKETS = {
+    "device": r"The device was last heard \d+ s before the alert",
+    # Pings go unanswered until the sender forgets the device's hardware address. Then it
+    # asks for that address with ARP instead.
+    "link": r"\d+ got no reply|ARP requests for its address then got no answer",
+    "latency": r"Replies took .* to 2\d\d\.\d ms",
+    "loss": r"Pings: \d+ of \d+ got no reply",
+    "congestion": r"Busiest flow: .* TCP port 5001",
+    "snmp": r"Pings: all \d+ got a reply",
 }
 SECRETS = ("SNMP_AUTH_PASSWORD", "SNMP_PRIV_PASSWORD", "ENGINE_TOKEN", "GRAFANA_ADMIN_PASSWORD")
 
@@ -85,12 +99,16 @@ def env() -> dict[str, str]:
     return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
 
 
-def get_json(port_name: str, path: str, token: str | None = None):
+def get(port_name: str, path: str, token: str | None = None) -> bytes:
     request = urllib.request.Request(f"http://127.0.0.1:{env()[port_name]}{path}")
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=5) as response:
-        return json.load(response)
+        return response.read()
+
+
+def get_json(port_name: str, path: str, token: str | None = None):
+    return json.loads(get(port_name, path, token))
 
 
 def query(expr: str) -> dict[str, float]:
@@ -107,6 +125,10 @@ def incidents(status: str = "") -> list[dict]:
 
 def incident(incident_id: int) -> dict:
     return get_json("ENGINE_PORT", f"/api/v1/incidents/{incident_id}", env()["ENGINE_TOKEN"])
+
+
+def packet_capture(incident_id: int) -> bytes:
+    return get("ENGINE_PORT", f"/api/v1/incidents/{incident_id}/capture", env()["ENGINE_TOKEN"])
 
 
 def device_health() -> dict[str, tuple[bool, bool]]:
@@ -173,14 +195,36 @@ def cmd_status(_args) -> None:
         )
 
 
-def cmd_show(args) -> None:
+def chosen_incident(args) -> dict:
+    """Return the incident named on the command line, or else the latest one."""
     latest = next(iter(incidents()), None)
     if args.id is None and latest is None:
         sys.exit("No incidents yet")
     try:
-        item = incident(args.id or latest["id"])
+        return incident(args.id or latest["id"])
     except urllib.error.HTTPError as error:
         sys.exit(f"No incident {args.id}" if error.code == 404 else str(error))
+
+
+def cmd_capture(args) -> None:
+    item = chosen_incident(args)
+    try:
+        packets = packet_capture(item["id"])
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        found = item["capture"]
+        failed = found and found["packets"] is None
+        reason = found["findings"][0] if failed else "It is not ready, or was deleted as too old"
+        sys.exit(f"No packet capture for incident {item['id']}: {reason}")
+    CAPTURES.mkdir(exist_ok=True)
+    path = CAPTURES / f"incident-{item['id']}.pcapng"
+    path.write_bytes(packets)
+    print(f"Saved {path.relative_to(ROOT)} ({len(packets) / 1000:.0f} kB). Open it in Wireshark.")
+
+
+def cmd_show(args) -> None:
+    item = chosen_incident(args)
     print(f"#{item['id']} {item['alertname']} on {item['device']}: {item['status']}")
     print(item["summary"])
     if diagnosis := item["diagnosis"]:
@@ -195,6 +239,14 @@ def cmd_show(args) -> None:
         print("\nThe diagnosis is still running. Try again in a few seconds.")
     else:
         print("\nThis incident was not diagnosed")
+    if found := item["capture"]:
+        print("\nPackets on the data network:")
+        for line in found["findings"]:
+            print(f"  - {line}")
+        if found["packets"] is not None:
+            print(f"  Get the file: python scripts/lab.py capture {item['id']}")
+    elif diagnosis and item["status"] == "open":
+        print("\nThe packet capture is still being cut. Try again in a few seconds.")
     print("\nTimeline:")
     for event in item["events"]:
         at = datetime.fromisoformat(event["at"]).astimezone()
@@ -213,7 +265,7 @@ def cmd_restore(args) -> None:
 
 
 def cmd_smoke(_args) -> None:
-    """Inject every fault. Each must raise only its own alert, get the right cause, and recover."""
+    """Inject every fault. Each must raise only its own alert, be explained, and recover."""
     if not all_healthy() or incidents("open"):
         sys.exit("Start from a healthy lab with no open incidents (see: lab.py status)")
     # Outages come first, so that a false alarm during their recovery is still noticed.
@@ -227,16 +279,19 @@ def cmd_smoke(_args) -> None:
     def new_incidents(device: str) -> list[dict]:
         return [i for i in incidents() if i["id"] > last_id and i["device"] == device]
 
-    def diagnosed(device: str, count: int) -> bool:
+    def explained(device: str, count: int) -> bool:
         found = new_incidents(device)
-        return len(found) >= count and incident(found[0]["id"])["diagnosis"] is not None
+        if len(found) < count:
+            return False
+        latest = incident(found[0]["id"])
+        return latest["diagnosis"] is not None and latest["capture"] is not None
 
     def run_device(device: str) -> None:
         for count, fault in enumerate(plan[device], start=1):
             inject(device, fault, quiet=True)
-            # Repair only after the diagnosis, or it would examine a healthy device.
+            # Repair only after the diagnosis and capture, or they would show a healthy device.
             _, detect = wait_for(
-                f"{FAULTS[fault][0]} on {device}", lambda n=count: diagnosed(device, n), 90
+                f"{FAULTS[fault][0]} on {device}", lambda n=count: explained(device, n), 90
             )
             restore(device, quiet=True)
             _, recover = wait_for(
@@ -245,7 +300,7 @@ def cmd_smoke(_args) -> None:
                 90,
             )
             print(
-                f"{device:<12} {fault:<11} diagnosed {detect:3.0f}s   closed {recover:3.0f}s",
+                f"{device:<12} {fault:<11} explained {detect:3.0f}s   closed {recover:3.0f}s",
                 flush=True,
             )
 
@@ -265,6 +320,14 @@ def cmd_smoke(_args) -> None:
         if actual != expected:
             failed = True
             print(f"FAIL  {device}: expected {expected}, got {actual}")
+        for fault, item in zip(faults, found, strict=False):
+            findings = (item["capture"] or {}).get("findings", [])
+            if not re.search(IN_PACKETS[fault], "\n".join(findings)):
+                failed = True
+                print(f"FAIL  {device}: the packets do not show the {fault} fault: {findings}")
+            elif packet_capture(item["id"])[:4] != b"\x0a\x0d\x0d\x0a":  # the pcapng signature
+                failed = True
+                print(f"FAIL  {device}: the {fault} capture is not a Wireshark file")
 
     # The cut link must be confirmed by the device's own log messages.
     logs = [
@@ -325,7 +388,8 @@ def main() -> None:
         ("up", cmd_up, "build and start the lab, then wait until it is healthy"),
         ("down", cmd_down, "stop the lab"),
         ("status", cmd_status, "show device health and open incidents"),
-        ("show", cmd_show, "show an incident's timeline"),
+        ("show", cmd_show, "show an incident's cause, evidence, packets and timeline"),
+        ("capture", cmd_capture, "save an incident's packets for Wireshark"),
         ("break", cmd_break, "inject a fault"),
         ("restore", cmd_restore, "undo a fault"),
         ("smoke", cmd_smoke, "end-to-end test on the running lab"),
@@ -335,7 +399,7 @@ def main() -> None:
         command.set_defaults(func=func)
         if name in ("break", "restore"):
             command.add_argument("device", choices=DEVICES)
-        if name == "show":
+        if name in ("show", "capture"):
             command.add_argument("id", type=int, nargs="?", help="default: the latest incident")
         if name == "break":
             command.add_argument("--fault", choices=FAULTS, default="device")

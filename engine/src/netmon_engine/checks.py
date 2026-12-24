@@ -147,10 +147,17 @@ class Checks:
 class Diagnoser:
     """Diagnoses incidents on background threads, so that alerts are never kept waiting."""
 
-    def __init__(self, store: IncidentStore, checks: Checks, devices: Iterable[str]) -> None:
+    def __init__(
+        self,
+        store: IncidentStore,
+        checks: Checks,
+        devices: Iterable[str],
+        done: Callable[[int], None] = lambda _incident_id: None,
+    ) -> None:
         self._store = store
         self._checks = checks
         self._devices = frozenset(devices)
+        self._done = done  # called after each attempt, even a failed one
         self._pool = ThreadPoolExecutor(4, thread_name_prefix="diagnosis")
 
     def start(self) -> None:
@@ -165,12 +172,12 @@ class Diagnoser:
         self._pool.shutdown(cancel_futures=True)
 
     def _run(self, incident_id: int) -> None:
+        incident = self._store.get(incident_id)
+        # Only devices from the inventory are ever probed. Alerts about the monitoring
+        # itself name a component instead, and need no diagnosis.
+        if incident is None or incident["device"] not in self._devices:
+            return
         try:
-            incident = self._store.get(incident_id)
-            # Only devices from the inventory are ever probed. Alerts about the monitoring
-            # itself name a component instead, and need no diagnosis.
-            if incident is None or incident["device"] not in self._devices:
-                return
             began = time.monotonic()
             started_at = datetime.fromisoformat(incident["started_at"])
             facts = self._checks.run(incident["device"], started_at)
@@ -187,6 +194,7 @@ class Diagnoser:
             )
         except Exception:
             log.exception("Failed to diagnose incident %d", incident_id)
+        self._done(incident_id)
 
     def _quote_logs(self, incident_id: int, started_at: datetime) -> list[str]:
         """Quote the device's latest messages. Read them now, after the checks."""
