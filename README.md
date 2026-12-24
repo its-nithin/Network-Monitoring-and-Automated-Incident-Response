@@ -166,3 +166,7 @@ scripts/lab.py        controls the lab
 .github/workflows/    the checks that run on GitHub
 docs/                 architecture and roadmap
 ```
+
+## License
+
+[MIT](LICENSE)
